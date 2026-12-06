@@ -2,7 +2,7 @@
  * 定数
  */
 export default class Constant {
-  public static readonly appVersion = "v0.1.5a";
+  public static readonly appVersion = "v0.1.5b";
 
   /**
    * ロガー関係
