@@ -19,19 +19,15 @@
 
         <div class="radar_canvas" :style="STYLE_CANVAS" @dblclick="radarClick">
           <!-- レーダ -->
-          <canvas ref="satRadarCanvasRef" :width="RADAR_RADIUS_PX * 2" :height="RADAR_RADIUS_PX * 2" />
+          <!-- memo: 描画解像度はdevicePixelRatioに合わせて描画処理側で設定するため、ここでは表示サイズのみ指定する -->
+          <canvas ref="satRadarCanvasRef" :style="STYLE_CANVAS" />
 
           <!-- アンテナ向き -->
           <!-- ローテータが未接続の場合は表示しない（antennaPos === nullの場合は未接続） -->
-          <canvas
-            v-if="antennaPos"
-            ref="antennaPosCanvasRef"
-            :width="RADAR_RADIUS_PX * 2"
-            :height="RADAR_RADIUS_PX * 2"
-          />
+          <canvas v-if="antennaPos" ref="antennaPosCanvasRef" :style="STYLE_CANVAS" />
 
           <!-- 衛星軌道 -->
-          <canvas ref="passLineCanvasRef" :width="RADAR_RADIUS_PX * 2" :height="RADAR_RADIUS_PX * 2" />
+          <canvas ref="passLineCanvasRef" :style="STYLE_CANVAS" />
         </div>
 
         <!-- 衛星位置 -->
@@ -77,6 +73,7 @@ import type { Ref } from "vue";
 import { onMounted, ref, watch } from "vue";
 import useAutoTracking from "./useAutoTracking.js";
 import useCanvasPosToAntennaPos from "./useCanvasPosToAntennaPos.js";
+import useDevicePixelRatio from "./useDevicePixelRatio.js";
 import useDrawSatPass from "./useDrawSatPass.js";
 import useTracking from "./useTracking.js";
 
@@ -114,6 +111,8 @@ const STYLE_CANVAS = `height: ${RADAR_RADIUS_PX * 2}px; width: ${RADAR_RADIUS_PX
 const loadingAutoBtn = ref(false);
 
 // フック
+// devicePixelRatio（画面ズーム、OSの表示スケール）の監視
+const { dpr } = useDevicePixelRatio();
 // 衛星の軌跡、衛星位置関係
 const { startTraking } = useTracking(activeSatPos, currentDate);
 // 自動追尾関係
@@ -121,11 +120,11 @@ const { startAutoTracking, stopAutoTracking } = useAutoTracking(currentDate);
 // 衛星位置の描画
 const { satPosStyle } = useDrawSat(RADAR_RADIUS_PX, RADAR_CENTER_PX, activeSatPos);
 // 軌道予測の線の描画
-useDrawSatPass(passLineCanvasRef, RADAR_RADIUS_PX, RADAR_CENTER_PX, currentDate);
+useDrawSatPass(passLineCanvasRef, RADAR_RADIUS_PX, RADAR_CENTER_PX, currentDate, dpr);
 // レーダーの描画
-useDrawRadar(satRadarCanvasRef, RADAR_RADIUS_PX, RADAR_CENTER_PX);
+useDrawRadar(satRadarCanvasRef, RADAR_RADIUS_PX, RADAR_CENTER_PX, dpr);
 // アンテナ位置の描画
-useDrawAntennaPosition(antennaPosCanvasRef, RADAR_RADIUS_PX, RADAR_CENTER_PX, antennaPos);
+useDrawAntennaPosition(antennaPosCanvasRef, RADAR_RADIUS_PX, RADAR_CENTER_PX, antennaPos, dpr);
 // レーダクリック時の座標変換
 const { radarClick, destPosition } = useCanvasPosToAntennaPos(satRadarCanvasRef, RADAR_RADIUS_PX);
 // AutoのOnOff管理

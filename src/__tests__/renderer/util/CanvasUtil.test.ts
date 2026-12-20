@@ -1,6 +1,6 @@
 import CanvasUtil from "@/renderer/util/CanvasUtil.js";
 import { createPinia, setActivePinia } from "pinia";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 describe("[正常系]人工衛星マーカーの色コードを取得を取得できる", () => {
   it("インデックスに対応する色コードを返す", () => {
@@ -82,5 +82,68 @@ describe("[正常系]文字列がブランクの場合に'―'に変換できる
     const formatted = CanvasUtil.formatNullValue(undefined);
     // then
     expect(formatted).toBe("―");
+  });
+});
+
+describe("CanvasUtil.setupHiDpiCanvas", () => {
+  /**
+   * canvasのモックを生成する
+   * MEMO: jsdomはcanvasの描画機能を持たないため、getContextをモックする
+   */
+  function createCanvas(width = 300, height = 150, hasContext = true) {
+    const context = { setTransform: vi.fn() };
+    const canvas = {
+      width,
+      height,
+      getContext: vi.fn(() => (hasContext ? context : null)),
+    };
+    return { canvas: canvas as unknown as HTMLCanvasElement, context };
+  }
+
+  it.each([
+    [1, 200],
+    [1.25, 250],
+    [1.5, 300],
+    [2, 400],
+  ])("dpr=%s の場合、描画解像度を %s px にし、変換行列を設定する", (dpr, expectedSize) => {
+    // given
+    const { canvas, context } = createCanvas();
+    // when
+    const res = CanvasUtil.setupHiDpiCanvas(canvas, 200, 200, dpr);
+    // then
+    expect(res?.resized).toBe(true);
+    expect(canvas.width).toBe(expectedSize);
+    expect(canvas.height).toBe(expectedSize);
+    expect(context.setTransform).toHaveBeenCalledWith(dpr, 0, 0, dpr, 0, 0);
+  });
+
+  it("解像度が同じ場合は、解像度を変更しない（内容をクリアしない）", () => {
+    // given
+    const { canvas, context } = createCanvas(300, 300);
+    // when
+    const res = CanvasUtil.setupHiDpiCanvas(canvas, 200, 200, 1.5);
+    // then
+    expect(res?.resized).toBe(false);
+    expect(canvas.width).toBe(300);
+    expect(context.setTransform).toHaveBeenCalledWith(1.5, 0, 0, 1.5, 0, 0);
+  });
+
+  it("小数の解像度は四捨五入する", () => {
+    // given
+    const { canvas } = createCanvas();
+    // when
+    CanvasUtil.setupHiDpiCanvas(canvas, 200, 200, 0.33);
+    // then
+    expect(canvas.width).toBe(66);
+  });
+
+  it("コンテキストが取得できない場合はnullを返す", () => {
+    // given
+    const { canvas } = createCanvas(300, 150, false);
+    // when
+    const res = CanvasUtil.setupHiDpiCanvas(canvas, 200, 200, 1);
+    // then
+    expect(res).toBeNull();
+    expect(canvas.width).toBe(300);
   });
 });
