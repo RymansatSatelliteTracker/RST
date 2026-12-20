@@ -1,5 +1,6 @@
 import type { RotatorAzEl } from "@/renderer/types/satellite-type.js";
 import type { CenterPosition } from "@/renderer/util/CanvasUtil.js";
+import CanvasUtil from "@/renderer/util/CanvasUtil.js";
 import type { Ref } from "vue";
 import { watch } from "vue";
 
@@ -18,7 +19,7 @@ function drawArcToTrackingCanvas(
   azimuth: number,
   elevation: number
 ) {
-  canvasCtx.clearRect(0, 0, 300, 300);
+  canvasCtx.clearRect(0, 0, radarRadius * 2, radarRadius * 2);
   canvasCtx.beginPath();
   canvasCtx.moveTo(radarCenter.x, radarCenter.y);
 
@@ -56,22 +57,32 @@ function drawArcToTrackingCanvas(
  * @param radarRadius レーダ部の半径
  * @param radarCenter レーダ部の中心
  * @param position アンテナ位置
+ * @param dpr devicePixelRatio
  * @returns
  */
 function useDrawAntennaPosition(
   canvasRef: Ref<HTMLCanvasElement | null>,
   radarRadius: number,
   radarCenter: CenterPosition,
-  position: Ref<RotatorAzEl | undefined>
+  position: Ref<RotatorAzEl | undefined>,
+  dpr: Ref<number>
 ) {
-  watch(position, () => {
-    const canvasElem = canvasRef.value;
-    const context = canvasElem ? canvasElem.getContext("2d") : null;
-    if (!context || !position.value) return;
+  // アンテナ位置、またはdevicePixelRatioが変化した場合に描画する
+  // MEMO: canvasはv-ifでアンテナ位置の取得後に生成されるため、DOM更新後（flush: "post"）に描画する
+  watch(
+    [position, dpr],
+    () => {
+      const canvasElem = canvasRef.value;
+      if (!canvasElem || !position.value) return;
 
-    const { az, el } = position.value;
-    drawArcToTrackingCanvas(context, radarCenter, radarRadius, az, el);
-  });
+      const res = CanvasUtil.setupHiDpiCanvas(canvasElem, radarRadius * 2, radarRadius * 2, dpr.value);
+      if (!res) return;
+
+      const { az, el } = position.value;
+      drawArcToTrackingCanvas(res.context, radarCenter, radarRadius, az, el);
+    },
+    { flush: "post" }
+  );
 }
 
 export default useDrawAntennaPosition;
