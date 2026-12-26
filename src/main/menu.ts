@@ -8,6 +8,7 @@ import AppConfigExportSerivce from "@/main/service/AppConfigExportSerivce.js";
 import AppConfigImportSerivce from "@/main/service/AppConfigImportSerivce.js";
 import DefaultSatelliteService from "@/main/service/DefaultSatelliteService.js";
 import I18nService from "@/main/service/I18nService.js";
+import AppZoomUtil from "@/main/util/AppZoomUtil.js";
 import I18nUtil4Main from "@/main/util/I18nUtil4Main.js";
 import type { BaseWindow, BrowserWindow, MenuItem } from "electron";
 import { app, Menu, shell } from "electron";
@@ -60,6 +61,41 @@ app.setAboutPanelOptions({
   applicationVersion: `Version ${Constant.appVersion}`,
   copyright: "© Rymansat Project",
 });
+
+/**
+ * 「表示」メニューを作成する
+ * MEMO: 実際のキー操作はwebContentsのbefore-input-event（AppZoomUtil.handleKeyInput）で処理するため、
+ *       acceleratorはメニューへの表示のみとし、登録しない（registerAcceleratorはWindows/Linuxのみ有効。
+ *       Macでは登録されるが、before-input-eventのpreventDefault()で抑止されるため二重に実行されない）
+ */
+function makeViewMenu(): MenuItemConstructorOptions {
+  return {
+    label: I18nUtil4Main.getMsg(I18nMsgs.GCOM_MENU_VIEW),
+    submenu: [
+      // 拡大
+      {
+        label: I18nUtil4Main.getMsg(I18nMsgs.GCOM_MENU_ZOOM_IN),
+        accelerator: "CmdOrCtrl+Plus",
+        registerAccelerator: false,
+        click: () => AppZoomUtil.zoomIn(getMainWindow().webContents),
+      },
+      // 縮小
+      {
+        label: I18nUtil4Main.getMsg(I18nMsgs.GCOM_MENU_ZOOM_OUT),
+        accelerator: "CmdOrCtrl+-",
+        registerAccelerator: false,
+        click: () => AppZoomUtil.zoomOut(getMainWindow().webContents),
+      },
+      // 実際のサイズ
+      {
+        label: I18nUtil4Main.getMsg(I18nMsgs.GCOM_MENU_ZOOM_RESET),
+        accelerator: "CmdOrCtrl+0",
+        registerAccelerator: false,
+        click: () => AppZoomUtil.resetZoom(getMainWindow().webContents),
+      },
+    ],
+  };
+}
 
 /**
  * メニューを作成する
@@ -155,6 +191,9 @@ export function makeElectronMenu(): Electron.Menu {
       ],
     });
   }
+
+  // 表示
+  template.push(makeViewMenu());
 
   template.push({
     // 設定

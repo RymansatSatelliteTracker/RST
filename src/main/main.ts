@@ -14,6 +14,7 @@ import StartupService from "@/main/service/StartupService.js";
 import TransceiverService from "@/main/service/TransceiverSerivice.js";
 import AppMainLogger from "@/main/util/AppMainLogger.js";
 import AppWindowUtil from "@/main/util/AppWindowUtil.js";
+import AppZoomUtil from "@/main/util/AppZoomUtil.js";
 import { BrowserWindow, Menu, app } from "electron";
 import * as path from "path";
 
@@ -151,6 +152,17 @@ function createWindow() {
       sandbox: false,
       preload: path.join(import.meta.dirname, "./preload.js"),
     },
+  });
+
+  // 画面のズーム（Ctrl + / Ctrl - / Ctrl 0）のキー操作
+  // MEMO: メニュー設定前（起動時の初期化中）もズームの制限・保存が効くよう、ウィンドウ生成時に登録する
+  mainWindow.webContents.on("before-input-event", (event, input) => {
+    AppZoomUtil.handleKeyInput(event, input, mainWindow.webContents);
+  });
+
+  // 保存されている画面の倍率を反映する（開発時のReload後も維持するため、読み込み完了の都度反映する）
+  mainWindow.webContents.on("did-finish-load", () => {
+    AppZoomUtil.restoreZoom(mainWindow.webContents);
   });
 
   // ウインドウの最大化状態を反映する

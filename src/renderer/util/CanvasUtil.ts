@@ -34,6 +34,44 @@ class CanvasUtil {
     return { x, y };
   }
 
+  /**
+   * canvasをdevicePixelRatioに合わせた解像度に設定し、CSS px座標で描画できるコンテキストを返す
+   * MEMO: 画面ズームやOSの表示スケールで拡大表示された場合に、canvasがぼやけないようにするため、
+   *       描画解像度を「CSSサイズ × devicePixelRatio」とし、変換行列で座標をCSS px基準に合わせる
+   * @param canvas 対象のcanvas
+   * @param cssWidth 表示サイズ（幅、CSS px）
+   * @param cssHeight 表示サイズ（高さ、CSS px）
+   * @param dpr devicePixelRatio
+   * @returns resized: 解像度を変更した場合はtrue（canvasの内容はクリアされている）
+   *          コンテキストが取得できない場合はnull
+   */
+  public static setupHiDpiCanvas(
+    canvas: HTMLCanvasElement,
+    cssWidth: number,
+    cssHeight: number,
+    dpr: number
+  ): { context: CanvasRenderingContext2D; resized: boolean } | null {
+    const context = canvas.getContext("2d");
+    if (!context) {
+      return null;
+    }
+
+    // 解像度の変更は内容と変換行列がリセットされるため、解像度が異なる場合のみ行う
+    const width = Math.round(cssWidth * dpr);
+    const height = Math.round(cssHeight * dpr);
+    let resized = false;
+    if (canvas.width !== width || canvas.height !== height) {
+      canvas.width = width;
+      canvas.height = height;
+      resized = true;
+    }
+
+    // 描画処理はCSS px座標で行うため、devicePixelRatio倍に拡大する変換行列を設定する
+    context.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+    return { context, resized };
+  }
+
   public static drawLineToTrackingCanvas(
     context: CanvasRenderingContext2D,
     center: CenterPosition,

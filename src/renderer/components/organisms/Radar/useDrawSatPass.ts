@@ -24,12 +24,14 @@ const DRAW_INTERVAL_SEC = 20;
  * @param radiusPx レーダの半径（px）
  * @param center レーダの中心
  * @param tracking トラッキングデータ
+ * @param dpr devicePixelRatio
  */
 export default function useDrawSatPass(
   canvasRef: Ref<HTMLCanvasElement | null>,
   radiusPx: number,
   center: CenterPosition,
-  currentDate: Ref<Date>
+  currentDate: Ref<Date>,
+  dpr: Ref<number>
 ) {
   // 現在描画中のAOS日時
   let currentAosDate = new Date(0);
@@ -63,6 +65,13 @@ export default function useDrawSatPass(
     await updatePass();
   });
 
+  // devicePixelRatioが変化した場合は、解像度を合わせて再描画する
+  // MEMO: 解像度の変更でcanvasの内容がクリアされるため、描画中のAOS日時を初期化して強制的に再描画する
+  watch(dpr, async () => {
+    currentAosDate = new Date(0);
+    await updatePass();
+  });
+
   /**
    * 表示中の衛星グループが変更された場合のイベントハンドラ
    */
@@ -78,10 +87,11 @@ export default function useDrawSatPass(
     if (!element) {
       return;
     }
-    const context = element.getContext("2d");
-    if (!context) {
+    const res = CanvasUtil.setupHiDpiCanvas(element, radiusPx * 2, radiusPx * 2, dpr.value);
+    if (!res) {
       return;
     }
+    const context = res.context;
 
     // 次の（または現在の）AOS/LOSを取得
     const groundStationService = ActiveSatServiceHub.getInstance().getGroundStationService();
@@ -208,9 +218,12 @@ export default function useDrawSatPass(
    */
   function clearPass() {
     const element = canvasRef.value;
-    const context = element ? element.getContext("2d") : null;
-    if (!context) return;
-    context.clearRect(0, 0, 300, 300);
+    if (!element) return;
+
+    const res = CanvasUtil.setupHiDpiCanvas(element, radiusPx * 2, radiusPx * 2, dpr.value);
+    if (!res) return;
+
+    res.context.clearRect(0, 0, radiusPx * 2, radiusPx * 2);
   }
 
   /**

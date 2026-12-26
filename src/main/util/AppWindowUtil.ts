@@ -24,6 +24,8 @@ const store = new Store({ name: Constant.Config.CONFIG_WINDOW });
 
 // 設定ファイルのルートキー
 const JSON_ROOT = "windowBounds";
+// 設定ファイルのキー（画面の倍率）
+const JSON_ZOOM_FACTOR = "zoomFactor";
 
 /**
  * ウィンドウの位置とサイズ関係のユーティリティクラス
@@ -44,6 +46,23 @@ export default class AppWindowUtil {
         isMaximized: window.isMaximized(),
       });
     }
+  }
+
+  /**
+   * 画面の倍率を保存する
+   * @param factor 倍率（1.0 = 100%）
+   */
+  public static saveZoomFactor(factor: number) {
+    store.set(JSON_ZOOM_FACTOR, factor);
+  }
+
+  /**
+   * 画面の倍率を取得する
+   * MEMO: 値の検証は呼び出し元（AppZoomUtil.normalizeZoomFactor）で行う
+   * @returns 保存されている値（未保存の場合はundefined）
+   */
+  public static getZoomFactor(): unknown {
+    return store.get(JSON_ZOOM_FACTOR);
   }
 
   /**

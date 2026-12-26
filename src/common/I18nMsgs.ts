@@ -270,6 +270,10 @@ export default class I18nMsgs {
   public static readonly GCOM_MENU_EXPORT_CONFIG: I18nMsgItem = { en: "Export Config", ja: "設定エクスポート" };
   public static readonly GCOM_MENU_UPDATE_TLE: I18nMsgItem = { en: "Update TLE", ja: "TLE更新" };
   public static readonly GCOM_MENU_EDIT: I18nMsgItem = { en: "Edit", ja: "編集" };
+  public static readonly GCOM_MENU_VIEW: I18nMsgItem = { en: "View", ja: "表示" };
+  public static readonly GCOM_MENU_ZOOM_IN: I18nMsgItem = { en: "Zoom In", ja: "拡大" };
+  public static readonly GCOM_MENU_ZOOM_OUT: I18nMsgItem = { en: "Zoom Out", ja: "縮小" };
+  public static readonly GCOM_MENU_ZOOM_RESET: I18nMsgItem = { en: "Actual Size", ja: "実際のサイズ" };
   public static readonly GCOM_MENU_SETTING: I18nMsgItem = { en: "Setting", ja: "設定" };
   public static readonly GCOM_MENU_LANG: I18nMsgItem = { en: "Lang", ja: "言語設定" };
   public static readonly GCOM_MENU_LANG_JA: I18nMsgItem = { en: "Japanese", ja: "日本語" };
