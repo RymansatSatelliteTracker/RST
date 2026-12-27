@@ -688,8 +688,8 @@ const useTransceiverCtrl = (currentDate: Ref<Date>) => {
 
     // 無線機で周波数が変更された場合
     void ApiTransceiver.onChangeTransceiverFrequency(async (res: ApiResponse<UplinkType | DownlinkType>) => {
-      // Tx、またはRxの周波数をRST側に反映する
-      await recvFreqResolver.applyFromTransceiver(res);
+      // Tx、またはRxの周波数をRST側に反映する（AutoOn処理中は、無線機からの不要なデータ受信を無視する）
+      await recvFreqResolver.applyFromTransceiver(res, coordinator.isRecvProcSkip);
     });
 
     // 無線機の運用モードのイベントハンドラ

@@ -1,5 +1,7 @@
 import Constant from "@/common/Constant.js";
 import { AppConfigModel } from "@/common/model/AppConfigModel.js";
+import type { DownlinkType, UplinkType } from "@/common/types/satelliteSettingTypes.js";
+import type { ApiResponse } from "@/common/types/types.js";
 import ApiAppConfig from "@/renderer/api/ApiAppConfig.js";
 import ApiTransceiver from "@/renderer/api/ApiTransceiver.js";
 import I18nUtil from "@/renderer/common/util/I18nUtil.js";
@@ -7,6 +9,7 @@ import type { ModeCoordinatorState } from "@/renderer/components/organisms/Trans
 import TransceiverModeCoordinator from "@/renderer/components/organisms/TransceiverCtrl/coordinators/TransceiverModeCoordinator.js";
 import TransceiverBaseFreqMgr from "@/renderer/components/organisms/TransceiverCtrl/managers/TransceiverBaseFreqMgr.js";
 import TransceiverModeSettingResolver from "@/renderer/components/organisms/TransceiverCtrl/resolvers/TransceiverModeSettingResolver.js";
+import TransceiverRecvFreqResolver from "@/renderer/components/organisms/TransceiverCtrl/resolvers/TransceiverRecvFreqResolver.js";
 import ActiveSatServiceHub from "@/renderer/service/ActiveSatServiceHub.js";
 import emitter from "@/renderer/util/EventBus.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -217,5 +220,100 @@ describe("TransceiverModeCoordinator.startAutoMode", () => {
     expect(state.dopplerShiftMode.value).toBe(Constant.Transceiver.DopplerShiftMode.FIXED_SAT);
     // Autoモード終了時の戻り先は、衛星設定の周波数（Beaconへの切替前）
     expect(state.savedRxFrequency.value).toBe("0435.633.000");
+  });
+
+  describe("無線機からの受信処理のスキップ", () => {
+    /** サテライトモードが有効な衛星で、Autoを開始できる状態にする */
+    const setupMocks = () => {
+      const appConfig = new AppConfigModel();
+      appConfig.transceiver.port = "COM3";
+      appConfig.transceiver.transceiverId = "FT-897";
+      appConfig.transceiver.baudrateBps = "9600";
+      appConfig.transceiver.autoTrackingIntervalSec = "0.5";
+
+      vi.spyOn(ApiAppConfig, "getAppConfig").mockResolvedValue(appConfig);
+      vi.spyOn(ApiTransceiver, "isReady").mockResolvedValue({ status: true, data: true, message: null });
+      vi.spyOn(ActiveSatServiceHub, "getInstance").mockReturnValue({
+        getSatService: () => null,
+        getActiveSatTransceiverSetting: () => ({
+          downlink: { downlinkHz: 437800000, downlinkMode: "USB" },
+          uplink: { uplinkHz: 145990000, uplinkMode: "LSB" },
+          beacon: null,
+          satelliteMode: true,
+          satTrackMode: null,
+          dopplerShiftMode: Constant.Transceiver.DopplerShiftMode.FIXED_SAT,
+          toneHz: null,
+        }),
+      } as unknown as ActiveSatServiceHub);
+
+      return {
+        setSatelliteModeSpy: vi.spyOn(ApiTransceiver, "setSatelliteMode").mockResolvedValue(true),
+        initAutoOnSpy: vi.spyOn(ApiTransceiver, "transceiverInitAutoOn").mockResolvedValue(undefined),
+      };
+    };
+
+    it("サテライトモードの切替で読み取られた無線機の周波数が、Auto開始の連携中に届いても、衛星設定のRx周波数が維持されること", async () => {
+      const state = createState();
+      state.rxFrequency.value = "0437.805.000";
+      const coordinator = createCoordinator(false, state);
+      const resolver = new TransceiverRecvFreqResolver(
+        {
+          rxFrequency: state.rxFrequency,
+          rxFrequencyAdjustment: state.rxFrequencyAdjustment,
+          txBaseFreq: ref(0),
+          rxBaseFreq: ref(0),
+          isBeaconMode: ref(false),
+        },
+        { tranceiverAuto: false } as never,
+        new TransceiverBaseFreqMgr(),
+        ref(new Date()),
+        () => 500,
+        () => {},
+        () => 0
+      );
+      // useTransceiverCtrlの受信イベントハンドラと同じ呼び出し
+      const recvRxFreq = async (downlinkHz: number) => {
+        await resolver.applyFromTransceiver(
+          { status: true, data: { downlinkHz } } as unknown as ApiResponse<UplinkType | DownlinkType>,
+          coordinator.isRecvProcSkip
+        );
+      };
+
+      const { initAutoOnSpy } = setupMocks();
+      initAutoOnSpy.mockImplementation(() => recvRxFreq(437805000));
+
+      expect(await coordinator.startAutoMode()).toBe(true);
+
+      expect(initAutoOnSpy).toHaveBeenCalledWith(145990000, 437800000, "LSB", "USB", null);
+      expect(state.rxFrequency.value).toBe("0437.800.000");
+
+      // Auto開始処理の完了後は、受信した周波数が反映されること
+      await recvRxFreq(437801000);
+      expect(state.rxFrequency.value).toBe("0437.801.000");
+    });
+
+    it("サテライトモードの設定に失敗した場合も、スキップが解除されること", async () => {
+      const coordinator = createCoordinator();
+      const { setSatelliteModeSpy, initAutoOnSpy } = setupMocks();
+      setSatelliteModeSpy.mockImplementation(() => {
+        expect(coordinator.isRecvProcSkip).toBe(true);
+        return Promise.resolve(false);
+      });
+
+      expect(await coordinator.startAutoMode()).toBe(false);
+
+      expect(initAutoOnSpy).not.toHaveBeenCalled();
+      expect(coordinator.isRecvProcSkip).toBe(false);
+    });
+
+    it("Auto開始の連携で例外が発生した場合も、スキップが解除されること", async () => {
+      const coordinator = createCoordinator();
+      const { initAutoOnSpy } = setupMocks();
+      initAutoOnSpy.mockRejectedValue(new Error("連携エラー"));
+
+      await expect(coordinator.startAutoMode()).rejects.toThrow("連携エラー");
+
+      expect(coordinator.isRecvProcSkip).toBe(false);
+    });
   });
 });
