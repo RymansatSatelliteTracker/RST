@@ -407,27 +407,43 @@ export default class TransceiverYaesuController extends TransceiverSerialControl
   /**
    * （定期処理）VFOずれを確認した上で、無線機への周波数、モード、トーンの設定と、無線機側の操作の検知を行う
    * VFOずれの検知中、送信中、読み取りの失敗時は、何も書き込まず、要求を保持して、次の周期に再試行する。
+   * 無線機側の操作は、書き込みの前に検知する（ドップラーシフト補正などで毎周期Rxを書き込む間も、操作を上書きしないため）。
    * @param isWaiting 無線機側の操作の後の、送信の一時停止中か（読み取りのみ行う）
    */
   private async sendAndRecvWithVfoCheck(isWaiting: boolean): Promise<void> {
+    const wasVfoShifted = this.state.isVfoShifted;
     const { canWrite, rx } = await this.checkVfo();
     if (!canWrite || !rx) {
       return;
     }
 
-    let isRxSent = false;
-    if (!isWaiting) {
-      isRxSent = await this.sendRx();
-      await this.sendTx();
-      if (this.state.pendingTone) {
-        await this.setTone(this.state.pendingTone.toneHz, true);
-      }
+    // 無線機側で周波数が変更された場合は、未送信の要求より、無線機側の操作を優先する
+    // memo: AutoOnなどの強制設定の要求がある場合と、VFOずれから復帰した周期は、RST側の要求を優先する
+    if (!wasVfoShifted && !this.state.isReqRxFreqForce && this.isRxFreqOperated(rx.freqHz)) {
+      this.state.cancelReqRxFreq();
+    }
+    this.applyRx(rx.freqHz, rx.modeText, false);
+
+    // 一時停止中、または今回の読み取りで無線機側の操作を検知した場合は、書き込まない
+    if (isWaiting || this.waitTimer.isWaiting()) {
+      return;
     }
 
-    // memo: Rxを設定した周期は、設定前に読み取った値のため、反映しない
-    if (!isRxSent) {
-      this.applyRx(rx.freqHz, rx.modeText, false);
+    await this.sendRx();
+    await this.sendTx();
+    if (this.state.pendingTone) {
+      await this.setTone(this.state.pendingTone.toneHz, true);
     }
+  }
+
+  /**
+   * 読み取ったRx周波数が、無線機側の操作で変更されたものか（最後に読み取った、または書き込んだ値と異なるか）を返す
+   * アマチュアバンドをまたぐ変化は、VFOの切り替えの可能性があるため、対象としない。
+   */
+  private isRxFreqOperated(freqHz: number): boolean {
+    const prevFreqHz = this.state.getRecvRxFreqHz();
+    const recvFreqHz = this.roundFreq(freqHz);
+    return prevFreqHz !== 0 && recvFreqHz !== prevFreqHz && !this.isVfoJump(prevFreqHz, recvFreqHz);
   }
 
   /**
@@ -519,7 +535,7 @@ export default class TransceiverYaesuController extends TransceiverSerialControl
       const freqHz = this.state.getReqRxFreqHz();
       AppMainLogger.debug(`${this.comId}：Rx周波数（RST→無線機） ${freqHz}`);
       if (await this.protocol.setFreq(this.io, "RX", freqHz)) {
-        this.state.isReqRxFreqUpdate = false;
+        this.state.cancelReqRxFreq();
         // 無線機の分解能に丸めた値を、無線機側の値として保持する（次の読み取りで、変化と誤認しないため）
         const rounded = this.roundFreq(freqHz);
         this.state.setRecvRxFreqHz(rounded);

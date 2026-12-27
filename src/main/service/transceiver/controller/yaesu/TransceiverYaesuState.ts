@@ -23,6 +23,9 @@ export default class TransceiverYaesuState {
   public isReqRxModeUpdate = false;
   public isReqTxModeUpdate = false;
 
+  // 未送信のRx周波数の要求が、強制設定（AutoOnなど）によるものか（無線機側の操作より優先する）
+  public isReqRxFreqForce = false;
+
   // Tx周波数を、送信間引き（前回送信値との差の判定）によらず、必ず送信するか
   private isReqTxFreqForce = false;
   // 無線機へ最後に送信したTx周波数（0は未送信）
@@ -66,11 +69,30 @@ export default class TransceiverYaesuState {
    * @param isForce 強制設定（同一周波数でも強制的に無線機へ送信する場合はtrueを指定する）
    */
   public setReqRxFreqHz(freqHz: number, isForce: boolean = false): void {
+    // 無線機の現在の値と同じ場合は、送信不要のため、残っている要求も取り下げる
+    // memo: 無線機側の操作をRSTへ通知すると、画面から同じ値の要求が返ってくる。これを未送信の要求として残すと、
+    //       送信の一時停止中に続けて行われた操作を検知できず、停止の解除後に、古い値で上書きしてしまう。
+    if (!isForce && this.recvRxFreqHz === freqHz) {
+      this.reqRxFreqHz = freqHz;
+      this.cancelReqRxFreq();
+      return;
+    }
     if (!isForce && this.reqRxFreqHz === freqHz) {
       return;
     }
     this.reqRxFreqHz = freqHz;
     this.isReqRxFreqUpdate = true;
+    if (isForce) {
+      this.isReqRxFreqForce = true;
+    }
+  }
+
+  /**
+   * 未送信のRx周波数の要求を取り下げる（送信した場合、送信不要の場合、無線機側の操作を優先する場合）
+   */
+  public cancelReqRxFreq(): void {
+    this.isReqRxFreqUpdate = false;
+    this.isReqRxFreqForce = false;
   }
 
   /**
@@ -97,6 +119,11 @@ export default class TransceiverYaesuState {
       return;
     }
     if (!isForce && this.reqRxMode === mode) {
+      return;
+    }
+    // 無線機の現在のモードと同じ場合は、送信不要とする（無線機側の操作の通知により、画面から返ってきた要求。周波数と同様）
+    if (!isForce && !this.isReqRxModeUpdate && this.currentRxMode === mode) {
+      this.reqRxMode = mode;
       return;
     }
     this.reqRxMode = mode;
@@ -222,6 +249,7 @@ export default class TransceiverYaesuState {
     this.isReqTxFreqUpdate = false;
     this.isReqRxModeUpdate = false;
     this.isReqTxModeUpdate = false;
+    this.isReqRxFreqForce = false;
     this.isReqTxFreqForce = false;
     this.lastSentTxFreqHz = 0;
     this.txVfoFreqHz = 0;

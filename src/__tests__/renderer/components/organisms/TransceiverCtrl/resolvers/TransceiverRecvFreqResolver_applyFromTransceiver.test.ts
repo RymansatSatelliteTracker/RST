@@ -193,4 +193,55 @@ describe("TransceiverRecvFreqResolver.applyFromTransceiver", () => {
       plainTxBaseFreq: 2430000000,
     });
   });
+
+  describe("受信処理のスキップ中（Auto開始処理中）の場合", () => {
+    const createResolver = (
+      state: RecvFreqResolverState,
+      baseFreqMgr: TransceiverBaseFreqMgr,
+      calcWithAdjust = vi.fn()
+    ) =>
+      new TransceiverRecvFreqResolver(
+        state,
+        { tranceiverAuto: true } as never,
+        baseFreqMgr,
+        ref(new Date("2026-05-09T00:00:00.000Z")),
+        () => 1000,
+        calcWithAdjust,
+        () => 0
+      );
+
+    it("受信したRx周波数が、画面と基準周波数に反映されないこと", async () => {
+      const state = createState();
+      const baseFreqMgr = new TransceiverBaseFreqMgr();
+      baseFreqMgr.setPlainBaseFreqs(480000000, 2430000000);
+      const calcWithAdjust = vi.fn();
+      const resolver = createResolver(state, baseFreqMgr, calcWithAdjust);
+
+      await resolver.applyFromTransceiver(
+        { status: true, data: { downlinkHz: 480005000 } } as unknown as ApiResponse<UplinkType | DownlinkType>,
+        true
+      );
+
+      expect(state.rxFrequency.value).toBe("0480.000.000");
+      expect(calcWithAdjust).not.toHaveBeenCalled();
+      expect(baseFreqMgr.getPlainBaseFreqs()).toEqual({ plainRxBaseFreq: 480000000, plainTxBaseFreq: 2430000000 });
+    });
+
+    it("受信失敗の通知は表示されること", async () => {
+      const resolver = createResolver(createState(), new TransceiverBaseFreqMgr());
+      vi.spyOn(I18nUtil, "getMsg").mockReturnValue("mocked notice");
+      const emitSpy = vi.spyOn(emitter, "emit").mockImplementation(() => {});
+
+      await resolver.applyFromTransceiver(
+        {
+          status: false,
+          message: I18nMsgs.SERIAL_NOT_CONNECTED_TRANSCEIVER,
+          data: null,
+        } as unknown as ApiResponse<UplinkType | DownlinkType>,
+        true
+      );
+
+      expect(emitSpy).toHaveBeenCalledWith(Constant.GlobalEvent.NOTICE_ERR, "mocked notice");
+    });
+  });
 });

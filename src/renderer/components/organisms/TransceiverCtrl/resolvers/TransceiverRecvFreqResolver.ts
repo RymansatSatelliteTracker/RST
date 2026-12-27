@@ -59,10 +59,21 @@ export default class TransceiverRecvFreqResolver {
 
   /**
    * 無線機から受信した周波数を反映する
+   * @param res 無線機からの受信結果
+   * @param isRecvProcSkip 受信処理をスキップするか（Auto開始処理中はtrue）。受信失敗の通知は、スキップ中も表示する
    */
-  public async applyFromTransceiver(res: ApiResponse<UplinkType | DownlinkType>): Promise<void> {
+  public async applyFromTransceiver(
+    res: ApiResponse<UplinkType | DownlinkType>,
+    isRecvProcSkip: boolean = false
+  ): Promise<void> {
     if (!res.status) {
       emitter.emit(Constant.GlobalEvent.NOTICE_ERR, I18nUtil.getMsg(res.message));
+      return;
+    }
+
+    // MEMO: Auto開始処理中は、サテライトモードの切替で読み取られた無線機の周波数が、衛星設定の周波数の設定後に届く場合がある。
+    //       反映すると、衛星設定の周波数が無線機の元の値に戻ってしまうため、無視する。
+    if (isRecvProcSkip) {
       return;
     }
 

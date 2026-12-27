@@ -231,6 +231,27 @@ describe("TransceiverYaesuController（FT-991）", () => {
       expect(ctx.sentAscii()).toEqual(["FA145900000;"]);
     });
 
+    it("ダイヤルを続けて回した場合は、画面から同じ値の要求が返っても、一時停止中の変更を通知し、古い値を送信しないこと", async () => {
+      await startSatelliteMode();
+      ctx.freqCb.mockImplementation((res) => {
+        if (res.data && "downlinkHz" in res.data) {
+          void ctx.controller.setFreq({ downlinkHz: res.data.downlinkHz, downlinkMode: "" });
+        }
+      });
+
+      await ctx.serial().emitRecvAscii(ctx.sim.notifyFreqA(145810000));
+      await vi.advanceTimersByTimeAsync(1000);
+      await ctx.serial().emitRecvAscii(ctx.sim.notifyFreqA(145820000));
+      await vi.advanceTimersByTimeAsync(Constant.Transceiver.TRANSCEIVE_WAIT_MS);
+      await ctx.cycle();
+
+      expect(ctx.freqData()).toEqual([
+        { downlinkHz: 145810000, downlinkMode: "" },
+        { downlinkHz: 145820000, downlinkMode: "" },
+      ]);
+      expect(ctx.sentAscii().filter((cmd) => /^FA\d/.test(cmd))).toEqual([]);
+    });
+
     it("RSTから周波数の設定要求がある場合は、通知された周波数を、反映しないこと", async () => {
       await startAndClear();
       await ctx.controller.setFreq({ downlinkHz: 145900000, downlinkMode: "" });

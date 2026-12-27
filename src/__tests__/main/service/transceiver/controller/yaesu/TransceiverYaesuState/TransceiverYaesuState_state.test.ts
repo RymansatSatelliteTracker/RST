@@ -42,6 +42,28 @@ describe("TransceiverYaesuState.setReqRxFreqHz / setReqTxFreqHz", () => {
     expect(state.isReqTxFreqUpdate).toBe(true);
   });
 
+  it("無線機の現在のRx周波数と同じ値の場合は、送信不要とし、残っている要求も取り下げること", () => {
+    const state = new TransceiverYaesuState();
+    state.setRecvRxFreqHz(435100000);
+    state.setReqRxFreqHz(435200000);
+    expect(state.isReqRxFreqUpdate).toBe(true);
+
+    state.setReqRxFreqHz(435100000);
+
+    expect(state.getReqRxFreqHz()).toBe(435100000);
+    expect(state.isReqRxFreqUpdate).toBe(false);
+  });
+
+  it("無線機の現在のRx周波数と同じ値でも、isForceの場合は、更新フラグを立てること", () => {
+    const state = new TransceiverYaesuState();
+    state.setRecvRxFreqHz(435100000);
+
+    state.setReqRxFreqHz(435100000, true);
+
+    expect(state.isReqRxFreqUpdate).toBe(true);
+    expect(state.isReqRxFreqForce).toBe(true);
+  });
+
   it("Rx側の設定は、Tx側に影響しないこと", () => {
     const state = new TransceiverYaesuState();
 

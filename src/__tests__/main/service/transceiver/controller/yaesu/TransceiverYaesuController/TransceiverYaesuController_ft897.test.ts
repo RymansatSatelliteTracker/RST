@@ -630,6 +630,145 @@ describe("TransceiverYaesuController（FT-897）", () => {
     });
   });
 
+  describe("続けて行われた無線機側の操作の検知（サテライトモードOn）", () => {
+    const { USB, CW, FM } = Constant.Transceiver.OpeMode;
+
+    /**
+     * Rx=437.8MHz（USB）、Tx=145.99MHzを設定し、画面側の動作（受信した値を画面に反映し、設定要求として折り返す）を再現する
+     */
+    async function startWithEcho() {
+      await startSatelliteMode();
+      await ctx.controller.setMode({ downlinkHz: null, downlinkMode: USB });
+      await ctx.controller.setFreq({ downlinkHz: 437800000, downlinkMode: "" });
+      await ctx.controller.setFreq({ uplinkHz: 145990000, uplinkMode: "" });
+      await ctx.cycle();
+      ctx.freqCb.mockImplementation((res) => {
+        if (res.data && "downlinkHz" in res.data) {
+          void ctx.controller.setFreq({ downlinkHz: res.data.downlinkHz, downlinkMode: "" });
+        }
+      });
+      ctx.modeCb.mockImplementation((res) => {
+        if (res.data && "downlinkMode" in res.data) {
+          void ctx.controller.setMode({ downlinkHz: null, downlinkMode: res.data.downlinkMode });
+        }
+      });
+      ctx.clear();
+    }
+
+    /** 書き込みのコマンド（読み取り、送信状態の確認以外） */
+    const writes = () => ctx.sentHex().filter((hex) => hex !== GET_FREQ_MODE && hex !== GET_TX_STATUS);
+
+    it("ダイヤルを続けて回した場合は、一時停止中の変更も通知し、停止の解除後も、古い値を書き込まないこと", async () => {
+      await startWithEcho();
+
+      for (const freqHz of [437800210, 437800350, 437800540]) {
+        ctx.sim.vfos[0].freqHz = freqHz;
+        await ctx.cycle();
+      }
+      await vi.advanceTimersByTimeAsync(Constant.Transceiver.TRANSCEIVE_WAIT_MS);
+      await ctx.cycle();
+
+      expect(ctx.freqData().map((data) => (data as { downlinkHz: number }).downlinkHz)).toEqual([
+        437800210, 437800350, 437800540,
+      ]);
+      expect(writes()).toEqual([]);
+      expect(ctx.sim.vfos[0].freqHz).toBe(437800540);
+    });
+
+    it("運用モードを続けて切り替えた場合も、一時停止中の変更を通知し、古いモードを書き込まないこと", async () => {
+      await startWithEcho();
+
+      ctx.sim.vfos[0].mode = 0x02;
+      await ctx.cycle();
+      ctx.sim.vfos[0].mode = 0x08;
+      await ctx.cycle();
+      await vi.advanceTimersByTimeAsync(Constant.Transceiver.TRANSCEIVE_MODE_WAIT_MS);
+      await ctx.cycle();
+
+      expect(ctx.modeData().map((data) => (data as { downlinkMode: string }).downlinkMode)).toEqual([CW, FM]);
+      expect(writes()).toEqual([]);
+      expect(ctx.sim.vfos[0].mode).toBe(0x08);
+    });
+
+    it("毎周期Rxの要求がある場合（ドップラーシフト補正中）も、書き込みの前に操作を検知し、上書きしないこと", async () => {
+      await startWithEcho();
+      await ctx.controller.setFreq({ downlinkHz: 437800010, downlinkMode: "" });
+      await ctx.cycle();
+      expect(writes()).toEqual([freqCmd(437800010)]);
+      ctx.clear();
+
+      ctx.sim.vfos[0].freqHz = 437803000;
+      await ctx.controller.setFreq({ downlinkHz: 437800020, downlinkMode: "" });
+      await ctx.controller.setFreq({ uplinkHz: 145980000, uplinkMode: "" });
+      await ctx.cycle();
+
+      expect(ctx.freqData()).toEqual([{ downlinkHz: 437803000, downlinkMode: "" }]);
+      expect(ctx.waitCb).toHaveBeenCalledTimes(1);
+      expect(writes()).toEqual([]);
+
+      // 補正の再開後は、新しい要求を送信すること
+      await vi.advanceTimersByTimeAsync(Constant.Transceiver.TRANSCEIVE_WAIT_MS);
+      await ctx.controller.setFreq({ downlinkHz: 437803010, downlinkMode: "" });
+      await ctx.cycle();
+      expect(ctx.sim.vfos.map((v) => v.freqHz)).toEqual([437803010, 145980000]);
+    });
+
+    it("毎周期Rxの要求がある場合も、運用モードの操作を検知すること", async () => {
+      await startWithEcho();
+      ctx.sim.vfos[0].mode = 0x02;
+      await ctx.controller.setFreq({ downlinkHz: 437800010, downlinkMode: "" });
+
+      await ctx.cycle();
+
+      expect(ctx.modeData()).toEqual([{ downlinkHz: null, downlinkMode: CW }]);
+      expect(writes()).toEqual([]);
+    });
+
+    it("一時停止中に画面で周波数が変更され、無線機側の操作がない場合は、停止の解除後に、画面の値を書き込むこと", async () => {
+      await startWithEcho();
+      ctx.sim.vfos[0].freqHz = 437801000;
+      await ctx.cycle();
+
+      await ctx.controller.setFreq({ downlinkHz: 437850000, downlinkMode: "" });
+      await ctx.cycle();
+      await vi.advanceTimersByTimeAsync(Constant.Transceiver.TRANSCEIVE_WAIT_MS);
+      await ctx.cycle();
+
+      expect(ctx.sim.vfos[0].freqHz).toBe(437850000);
+    });
+
+    it("一時停止中に画面で周波数が変更された後、さらにダイヤルが回された場合は、後から行われた無線機側の操作を優先すること", async () => {
+      await startWithEcho();
+      ctx.sim.vfos[0].freqHz = 437801000;
+      await ctx.cycle();
+      await ctx.controller.setFreq({ downlinkHz: 437850000, downlinkMode: "" });
+
+      ctx.sim.vfos[0].freqHz = 437802000;
+      await ctx.cycle();
+      await vi.advanceTimersByTimeAsync(Constant.Transceiver.TRANSCEIVE_WAIT_MS);
+      await ctx.cycle();
+
+      expect(ctx.sim.vfos[0].freqHz).toBe(437802000);
+      expect(ctx.freqData().at(-1)).toEqual({ downlinkHz: 437802000, downlinkMode: "" });
+    });
+
+    it("AutoOnの設定が書き込まれずに残っている場合は、無線機側の操作があっても、AutoOnの設定を優先すること", async () => {
+      await startWithEcho();
+      // Tx VFOが表示された状態でAutoOnし、設定を保留させる
+      ctx.sim.displayed = 1;
+      await ctx.cycle();
+      await ctx.run(ctx.controller.initAutoOn(145970000, 437700000, USB, USB, null));
+      expect(ctx.sim.vfos[0].freqHz).toBe(437800000);
+
+      // Rx VFOに戻した直後に、ダイヤルが回された
+      ctx.sim.displayed = 0;
+      ctx.sim.vfos[0].freqHz = 437801000;
+      await ctx.cycle();
+
+      expect(ctx.sim.vfos.map((v) => v.freqHz)).toEqual([437700000, 145970000]);
+    });
+  });
+
   describe("initAutoOn / autoOff", () => {
     it("サテライトモードOff：Rxの周波数・運用モードのみを設定すること", async () => {
       ctx = createFt897Context();
