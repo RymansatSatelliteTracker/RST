@@ -13,7 +13,7 @@ const GET_TX_STATUS = "00000000f7";
 const GET_FREQ_MODE = "0000000003";
 
 /**
- * 送信ステータス（F7）には、指定の値を返す無線機の応答を生成する
+ * 送信ステータス（F7）には、指定の値を返す無線機の応答を生成する（設定コマンドには、00を返す）
  * @param txStatus 送信ステータスの応答（0x80：受信中、0x00：送信中）。nullの場合は無応答
  * @param freqMode 周波数・モードの読み取り（03）の応答
  */
@@ -26,7 +26,8 @@ function responder(txStatus: number | null, freqMode: number[] = [0x14, 0x58, 0x
     if (hex === GET_FREQ_MODE) {
       return [Buffer.from(freqMode)];
     }
-    return [];
+    // 設定コマンドの応答（1バイト）
+    return [Buffer.from([0x00])];
   };
 }
 
@@ -44,7 +45,7 @@ describe("TransceiverYaesuFt897Protocol", () => {
       const protocol = new TransceiverYaesuFt897Protocol();
       const t = createProtocolIo(protocol);
 
-      await protocol.init(t.io);
+      await runWithTimers(protocol.init(t.io));
 
       expect(t.sentHex()).toEqual(["0000000082"]);
     });
@@ -148,19 +149,67 @@ describe("TransceiverYaesuFt897Protocol", () => {
       const protocol = new TransceiverYaesuFt897Protocol();
       const t = createProtocolIo(protocol, responder(0x80));
       // 設定コマンドの送信で例外を発生させる
-      const origSend = t.io.send.bind(t.io);
+      const origSend = t.io.sendAndWaitAck.bind(t.io);
       let isThrown = false;
-      vi.spyOn(t.io, "send").mockImplementation(async (bytes) => {
+      vi.spyOn(t.io, "sendAndWaitAck").mockImplementation(async (bytes, timeoutMs) => {
         if (!isThrown && Buffer.from(bytes).toString("hex") === "1459000001") {
           isThrown = true;
           throw new Error("send error");
         }
-        return await origSend(bytes);
+        return await origSend(bytes, timeoutMs);
       });
 
       await expect(runWithTimers(protocol.setFreq(t.io, "TX", 145900000))).rejects.toThrow("send error");
 
       expect(t.sentHex()).toEqual([GET_TX_STATUS, TOGGLE_VFO, TOGGLE_VFO]);
+    });
+  });
+
+  describe("設定コマンドの応答（1バイト）", () => {
+    // 実機と同様に、コマンド間隔を設け、応答を遅延させる
+    const opts = { interCommandDelayMs: 50, replyDelayMs: 30 };
+
+    it("Rxの設定コマンドの応答（00）を、続く送信ステータスの応答（送信中）と誤認せず、Txを設定すること", async () => {
+      const protocol = new TransceiverYaesuFt897Protocol();
+      const t = createProtocolIo(protocol, responder(0x80), opts);
+
+      const res = await runWithTimers(
+        (async () => {
+          await protocol.setFreq(t.io, "RX", 437800000);
+          return await protocol.setFreq(t.io, "TX", 145990000);
+        })(),
+        10
+      );
+
+      expect(res).toBe(true);
+      expect(t.sentHex()).toEqual(["4378000001", GET_TX_STATUS, TOGGLE_VFO, "1459900001", TOGGLE_VFO]);
+    });
+
+    it("設定コマンドの応答が、続く周波数の読み取りの応答に混在しないこと", async () => {
+      const protocol = new TransceiverYaesuFt897Protocol();
+      const t = createProtocolIo(protocol, responder(0x80, [0x43, 0x78, 0x00, 0x00, 0x01]), opts);
+
+      const res = await runWithTimers(
+        (async () => {
+          await protocol.setFreq(t.io, "TX", 145990000);
+          return await protocol.readRx(t.io);
+        })(),
+        10
+      );
+
+      expect(res).toEqual({ freqHz: 437800000, modeText: Constant.Transceiver.OpeMode.USB });
+    });
+
+    it("設定コマンドの応答がない場合も、タイムアウト後に処理を継続し、Rx VFOへ戻すこと", async () => {
+      const protocol = new TransceiverYaesuFt897Protocol();
+      const t = createProtocolIo(protocol, (sent) =>
+        sent.toString("hex") === GET_TX_STATUS ? [Buffer.from([0x80])] : []
+      );
+
+      const res = await runWithTimers(protocol.setFreq(t.io, "TX", 145990000));
+
+      expect(res).toBe(true);
+      expect(t.sentHex()).toEqual([GET_TX_STATUS, TOGGLE_VFO, "1459900001", TOGGLE_VFO]);
     });
   });
 
@@ -197,8 +246,8 @@ describe("TransceiverYaesuFt897Protocol", () => {
       const protocol = new TransceiverYaesuFt897Protocol();
       const t = createProtocolIo(protocol);
 
-      await protocol.setSplit(t.io, true);
-      await protocol.setSplit(t.io, false);
+      await runWithTimers(protocol.setSplit(t.io, true));
+      await runWithTimers(protocol.setSplit(t.io, false));
 
       expect(t.sentHex()).toEqual(["0000000002", "0000000082"]);
     });

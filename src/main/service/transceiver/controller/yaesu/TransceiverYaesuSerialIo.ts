@@ -118,8 +118,40 @@ export default class TransceiverYaesuSerialIo {
    * @returns 応答（バイト列）。送信に失敗した場合、およびタイムアウトした場合はnull
    */
   public async sendAndRecv(bytes: Uint8Array, matcher: YaesuRecvMatcher): Promise<Buffer | null> {
+    return (await this.exchange(bytes, matcher)).res;
+  }
+
+  /**
+   * 設定コマンドを送信し、受領の応答（1バイト）を待つ
+   * 応答を受信しないまま次のコマンドを送信すると、遅れて届いた応答を、次のコマンドの応答と誤認するため。
+   * @returns 送信できた場合はtrue（応答がタイムアウトした場合も、送信はできているためtrueを返す）
+   */
+  public async sendAndWaitAck(bytes: Uint8Array, timeoutMs: number): Promise<boolean> {
+    const { isSent, res } = await this.exchange(bytes, { expectBytes: 1, timeoutMs });
+    if (isSent && !res) {
+      AppMainLogger.debug(`設定コマンドの応答がありませんでした。 ${Buffer.from(bytes).toString("hex")}`);
+    } else if (res && res[0] !== 0x00) {
+      // 通常は00が返る。00以外（設定済みの値の再設定時のf0など）は、調査用に記録する
+      AppMainLogger.debug(
+        `設定コマンドの応答が00以外でした。 コマンド=${Buffer.from(bytes).toString("hex")}, 応答=${res.toString("hex")}`
+      );
+    }
+    return isSent;
+  }
+
+  /**
+   * 送信し、応答を待つ（送信の成否と、応答を返す）
+   */
+  private async exchange(
+    bytes: Uint8Array,
+    matcher: YaesuRecvMatcher
+  ): Promise<{ isSent: boolean; res: Buffer | null }> {
     await this.mutex.lock();
     try {
+      // コマンド間隔の待機中に届いたデータ（前のコマンドの応答）を、今回の応答と誤認しないよう、
+      // 待機が終わってから、受信バッファのクリアと、応答待ちの設定を行う
+      await this.waitInterval();
+
       // 固定長の応答の場合は、前回の取りこぼしが混在しないよう、受信バッファをクリアする
       if (matcher.expectBytes) {
         this.recvBuffer = Buffer.alloc(0);
@@ -141,14 +173,14 @@ export default class TransceiverYaesuSerialIo {
         };
       });
 
-      const isSent = await this.doSend(bytes);
+      const isSent = await this.write(bytes);
       if (!isSent) {
         // 送信に失敗した場合は、応答待ちを取り消す
         this.pending?.resolve(null);
-        return null;
+        return { isSent: false, res: null };
       }
 
-      return await received;
+      return { isSent: true, res: await received };
     } finally {
       this.mutex.unlock();
     }
@@ -158,6 +190,14 @@ export default class TransceiverYaesuSerialIo {
    * コマンド間隔を確保した上で、シリアル送信を行う
    */
   private async doSend(bytes: Uint8Array): Promise<boolean> {
+    await this.waitInterval();
+    return await this.write(bytes);
+  }
+
+  /**
+   * 前回の送信から、コマンド間の最小間隔が経過するまで待機する
+   */
+  private async waitInterval(): Promise<void> {
     const delayMs = this.options.interCommandDelayMs ?? 0;
     if (delayMs > 0) {
       const waitMs = delayMs - (Date.now() - this.lastSendAt);
@@ -165,7 +205,12 @@ export default class TransceiverYaesuSerialIo {
         await CommonUtil.sleep(waitMs);
       }
     }
+  }
 
+  /**
+   * シリアル送信を行う
+   */
+  private async write(bytes: Uint8Array): Promise<boolean> {
     try {
       const res = await this.options.send(bytes);
       this.lastSendAt = Date.now();

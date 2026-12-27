@@ -12,6 +12,8 @@ import AppMainLogger from "@/main/util/AppMainLogger.js";
 
 // 読み取りコマンドの応答のタイムアウト（ミリ秒）
 const RECV_TIMEOUT_MS = 300;
+// 設定コマンドの応答（1バイト）のタイムアウト（ミリ秒）
+const ACK_TIMEOUT_MS = 200;
 // コマンド間の最小間隔（ミリ秒）（実機で調整）
 const INTER_COMMAND_DELAY_MS = 50;
 // Tx周波数の送信間引きの閾値（Hz）：SSB、CW、DIG系
@@ -27,6 +29,7 @@ const TX_FREQ_THRESHOLD_FM_HZ = 500;
  *   Tx VFOの設定の後は、必ずRx VFOに戻す。
  * - 現在どちらのVFOが表示されているかを取得するコマンドはないため、本クラスで保持する。
  * - 無線機側の操作の自動通知はないため、ポーリングで検知する。
+ * - 設定コマンドにも1バイトの応答があるため、応答を待ってから、次のコマンドを送信する。
  * - 送信中は、VFOを切り替えると送信周波数が変わってしまうため、Tx VFOの設定を行わない。
  */
 export default class TransceiverYaesuFt897Protocol implements TransceiverYaesuProtocol {
@@ -44,7 +47,7 @@ export default class TransceiverYaesuFt897Protocol implements TransceiverYaesuPr
    */
   public async init(io: TransceiverYaesuSerialIo): Promise<void> {
     this.isRxVfoDisplayed = true;
-    await io.send(this.cmdMaker.makeSetSplit(false));
+    await this.sendSet(io, this.cmdMaker.makeSetSplit(false));
   }
 
   /**
@@ -69,7 +72,7 @@ export default class TransceiverYaesuFt897Protocol implements TransceiverYaesuPr
 
     const cmd = this.cmdMaker.makeSetFreq(freqHz);
     return await this.doOnBand(io, band, async () => {
-      await io.send(cmd);
+      await this.sendSet(io, cmd);
     });
   }
 
@@ -82,12 +85,12 @@ export default class TransceiverYaesuFt897Protocol implements TransceiverYaesuPr
 
     const cmd = this.cmdMaker.makeSetMode(code);
     return await this.doOnBand(io, band, async () => {
-      await io.send(cmd);
+      await this.sendSet(io, cmd);
     });
   }
 
   public async setSplit(io: TransceiverYaesuSerialIo, isOn: boolean): Promise<boolean> {
-    return await io.send(this.cmdMaker.makeSetSplit(isOn));
+    return await this.sendSet(io, this.cmdMaker.makeSetSplit(isOn));
   }
 
   public async setTone(io: TransceiverYaesuSerialIo, toneHz: number | null): Promise<boolean> {
@@ -105,10 +108,10 @@ export default class TransceiverYaesuFt897Protocol implements TransceiverYaesuPr
     // トーンは、送信側（Tx VFO）に設定する
     return await this.doOnBand(io, "TX", async () => {
       if (toneFreqCmd) {
-        await io.send(this.cmdMaker.makeSetToneMode(true));
-        await io.send(toneFreqCmd);
+        await this.sendSet(io, this.cmdMaker.makeSetToneMode(true));
+        await this.sendSet(io, toneFreqCmd);
       } else {
-        await io.send(this.cmdMaker.makeSetToneMode(false));
+        await this.sendSet(io, this.cmdMaker.makeSetToneMode(false));
       }
     });
   }
@@ -208,9 +211,17 @@ export default class TransceiverYaesuFt897Protocol implements TransceiverYaesuPr
       return;
     }
 
-    if (await io.send(this.cmdMaker.makeToggleVfo())) {
+    if (await this.sendSet(io, this.cmdMaker.makeToggleVfo())) {
       this.isRxVfoDisplayed = isRxTarget;
     }
+  }
+
+  /**
+   * 設定コマンドを送信し、応答（1バイト）を待つ
+   * @returns 送信できた場合はtrue
+   */
+  private async sendSet(io: TransceiverYaesuSerialIo, cmd: Uint8Array): Promise<boolean> {
+    return await io.sendAndWaitAck(cmd, ACK_TIMEOUT_MS);
   }
 
   /**

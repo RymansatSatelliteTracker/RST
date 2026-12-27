@@ -10,10 +10,14 @@ export type YaesuResponder = (sent: Buffer) => Buffer[];
 
 /**
  * Protocolのテスト用のIO（送信履歴を記録し、無線機の応答を模擬する）
- * - コマンド間隔は設けない（Protocolのシーケンスのみを検証するため）。
- * - 応答は、送信の直後（マイクロタスク）に受信データとして注入する。
+ * - コマンド間隔は、省略時は設けない（Protocolのシーケンスのみを検証するため）。
+ * - 応答は、省略時は送信の直後（マイクロタスク）に、replyDelayMsの指定時はその時間の経過後に、受信データとして注入する。
  */
-export function createProtocolIo(protocol: TransceiverYaesuProtocol, responder: YaesuResponder = () => []) {
+export function createProtocolIo(
+  protocol: TransceiverYaesuProtocol,
+  responder: YaesuResponder = () => [],
+  opts: { interCommandDelayMs?: number; replyDelayMs?: number } = {}
+) {
   const sent: Buffer[] = [];
   const notified: Buffer[] = [];
 
@@ -22,13 +26,17 @@ export function createProtocolIo(protocol: TransceiverYaesuProtocol, responder: 
       const buf = Buffer.from(bytes);
       sent.push(buf);
       for (const reply of responder(buf)) {
-        void Promise.resolve().then(() => io.onRecv(reply));
+        if (opts.replyDelayMs) {
+          setTimeout(() => io.onRecv(reply), opts.replyDelayMs);
+        } else {
+          void Promise.resolve().then(() => io.onRecv(reply));
+        }
       }
       return Promise.resolve(new ApiResponse<void>(true));
     },
     extractFrames: (buffer) => protocol.extractFrames(buffer),
     onNotify: (frame) => notified.push(frame),
-    interCommandDelayMs: 0,
+    interCommandDelayMs: opts.interCommandDelayMs ?? 0,
   });
 
   return {

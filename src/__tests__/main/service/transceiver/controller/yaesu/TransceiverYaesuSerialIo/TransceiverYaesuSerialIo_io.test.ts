@@ -3,8 +3,9 @@ import TransceiverYaesuFt991RecvParser from "@/main/service/transceiver/controll
 import TransceiverYaesuSerialIo from "@/main/service/transceiver/controller/yaesu/TransceiverYaesuSerialIo.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+const mockDebug = vi.hoisted(() => vi.fn());
 vi.mock("@/main/util/AppMainLogger.js", () => ({
-  default: { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
+  default: { info: vi.fn(), debug: mockDebug, warn: vi.fn(), error: vi.fn() },
 }));
 
 /**
@@ -173,7 +174,76 @@ describe("TransceiverYaesuSerialIo", () => {
     });
   });
 
+  describe("sendAndWaitAck", () => {
+    const extractFrames = () => ({ frames: [], rest: Buffer.alloc(0) });
+
+    it("1バイトの応答を受信するまで、次のコマンドを送信しないこと", async () => {
+      const { io, sent } = createIo({ extractFrames });
+
+      const first = io.sendAndWaitAck(Buffer.from([1]), 200);
+      const second = io.sendAndWaitAck(Buffer.from([2]), 200);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(sent).toHaveLength(1);
+
+      io.onRecv(Buffer.from([0x00]));
+      expect(await first).toBe(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(sent).toHaveLength(2);
+
+      io.onRecv(Buffer.from([0x00]));
+      expect(await second).toBe(true);
+    });
+
+    it.each([
+      [0x00, 0],
+      [0xf0, 1],
+    ])("応答が%iの場合、trueを返し、デバッグログを%i件出力すること（00以外のみ記録）", async (ack, logCount) => {
+      const { io } = createIo({ extractFrames });
+      mockDebug.mockClear();
+
+      const promise = io.sendAndWaitAck(Buffer.from([0x8a, 0, 0, 0, 0x0a]), 200);
+      await vi.advanceTimersByTimeAsync(0);
+      io.onRecv(Buffer.from([ack]));
+
+      expect(await promise).toBe(true);
+      expect(mockDebug).toHaveBeenCalledTimes(logCount);
+    });
+
+    it("応答がない場合は、タイムアウト後にtrue（送信済み）を返すこと", async () => {
+      const { io } = createIo({ extractFrames });
+
+      const promise = io.sendAndWaitAck(Buffer.from([1]), 200);
+      await vi.advanceTimersByTimeAsync(200);
+
+      expect(await promise).toBe(true);
+    });
+
+    it("送信に失敗した場合は、応答を待たずにfalseを返すこと", async () => {
+      const { io } = createIo({ extractFrames, sendResult: false });
+
+      expect(await io.sendAndWaitAck(Buffer.from([1]), 200)).toBe(false);
+    });
+  });
+
   describe("排他制御・コマンド間隔・受信状態", () => {
+    it("コマンド間隔の待機中に受信したデータを、次のコマンドの応答と誤認しないこと", async () => {
+      const { io, sent } = createIo({
+        interCommandDelayMs: 50,
+        extractFrames: () => ({ frames: [], rest: Buffer.alloc(0) }),
+      });
+      await io.send(Buffer.from([1]));
+
+      const promise = io.sendAndRecv(Buffer.from([0xf7]), { expectBytes: 1, timeoutMs: 300 });
+      await vi.advanceTimersByTimeAsync(20);
+      // 前のコマンドの応答が、遅れて届く
+      io.onRecv(Buffer.from([0x00]));
+      await vi.advanceTimersByTimeAsync(30);
+      expect(sent).toHaveLength(2);
+      io.onRecv(Buffer.from([0x80]));
+
+      expect(Array.from((await promise) ?? [])).toEqual([0x80]);
+    });
+
     it("応答待ちのコマンドの完了前に、別の送信を呼び出した場合は、完了まで待機してから送信すること", async () => {
       const { io, sent } = createIo();
 

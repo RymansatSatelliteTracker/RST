@@ -6,7 +6,7 @@
 /**
  * FT-897のシミュレータ
  * - VFO-A、VFO-Bの状態と、表示中のVFOを保持する。
- * - 設定系コマンドには応答しない。周波数・モードの読み取り（03）は表示中のVFOの値、送信ステータス（F7）は受信中を返す。
+ * - 設定系コマンドには、1バイト（00）を応答する。周波数・モードの読み取り（03）は表示中のVFOの値、送信ステータス（F7）は受信中を返す。
  */
 export class Ft897Simulator {
   // VFOごとの周波数（Hz）、運用モードのコード
@@ -38,6 +38,8 @@ export class Ft897Simulator {
     }
 
     const b = Array.from(sent);
+    // 設定系コマンドの応答（1バイト）
+    const ack = Uint8Array.from([0x00]);
     switch (b[4]) {
       // 周波数の設定
       case 0x01:
@@ -49,30 +51,30 @@ export class Ft897Simulator {
               .join(""),
             10
           ) * 10;
-        return [];
+        return [ack];
       // 運用モードの設定
       case 0x07:
         this.current.mode = b[0];
-        return [];
+        return [ack];
       // VFOの切り替え
       case 0x81:
         this.displayed = this.displayed === 0 ? 1 : 0;
-        return [];
+        return [ack];
       case 0x02:
         this.isSplit = true;
-        return [];
+        return [ack];
       case 0x82:
         this.isSplit = false;
-        return [];
+        return [ack];
       case 0x0a:
         this.toneMode = b[0].toString(16);
-        return [];
+        return [ack];
       case 0x0b:
         this.toneFreq = b
           .slice(0, 4)
           .map((x) => x.toString(16).padStart(2, "0"))
           .join("");
-        return [];
+        return [ack];
       // 周波数・モードの読み取り
       case 0x03:
         return [Ft897Simulator.freqModeResponse(this.current.freqHz, this.current.mode)];
