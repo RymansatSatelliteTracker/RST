@@ -163,8 +163,6 @@ export default class TransceiverModeCoordinator {
    * @returns {Promise<boolean>} 成功した場合はtrue
    */
   public async startAutoMode(options: StartAutoModeOptions = {}): Promise<boolean> {
-    const { applyDopplerShiftMode = true, onBeforeAutoOn } = options;
-
     // Autoモード開始の事前条件をチェック
     if (!(await this.validateAutoModeStart())) {
       return false;
@@ -175,6 +173,21 @@ export default class TransceiverModeCoordinator {
 
     // AutoOn時は受信処理をスキップする（AutoOn処理中のモード変更などにおける無線機からの不要なデータ受信を無視する）
     this._isRecvProcSkip = true;
+    try {
+      return await this.execStartAutoMode(options);
+    } finally {
+      // 開始に失敗した場合も含めて、受信処理スキップを必ず解除する
+      this._isRecvProcSkip = false;
+    }
+  }
+
+  /**
+   * Autoモードを開始する（実行部）
+   * @param options Autoモード開始のオプション
+   * @returns {Promise<boolean>} 成功した場合はtrue
+   */
+  private async execStartAutoMode(options: StartAutoModeOptions): Promise<boolean> {
+    const { applyDopplerShiftMode = true, onBeforeAutoOn } = options;
 
     // アクティブ衛星のNoradIdを保持する
     this._currentNoradId = this.getActiveSatNorad();
@@ -222,9 +235,6 @@ export default class TransceiverModeCoordinator {
 
     // 更新インターバルごとに周波数を更新するタイマを開始する
     void this.onStartUpdateFreqInterval(this._autoTrackingIntervalMsec);
-
-    // AutoOn時の受信処理スキップを解除
-    this._isRecvProcSkip = false;
 
     return true;
   }
