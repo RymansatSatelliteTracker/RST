@@ -75,6 +75,13 @@ export interface TransceiverYaesuProtocol {
   readRx(io: TransceiverYaesuSerialIo): Promise<YaesuRxStatus | null>;
 
   /**
+   * 送信中かを取得する。取得できなかった場合はnull
+   * VFOを切り替えながらRx/Txを設定する機種（FT-897）のみ実装する。
+   * 実装している場合、コントローラは、サテライトモードOnの間、書き込みの前にVFOずれ（無線機側でのVFOの切り替え）を確認する。
+   */
+  isTransmitting?(io: TransceiverYaesuSerialIo): Promise<boolean | null>;
+
+  /**
    * Tx周波数を無線機へ送信する最小の変化量（Hz）を返す
    * 前回送信した値との差がこれ未満の場合は、送信しない（0は毎回送信）
    */

@@ -409,6 +409,35 @@ describe("TransceiverYaesuController（FT-991）", () => {
     });
   });
 
+  describe("VFOずれの確認（FT-897のみの機能）の対象外", () => {
+    it("サテライトモードOnで、VFO-Aの周波数がTxと同じバンドになっても、書き込みを停止せず、通知もしないこと", async () => {
+      await startSatelliteMode();
+      await ctx.controller.setFreq({ uplinkHz: 435100000, uplinkMode: "" });
+      await ctx.cycle();
+      ctx.sim.a.freqHz = 435000000;
+      ctx.clear();
+
+      await ctx.controller.setFreq({ downlinkHz: 145900000, downlinkMode: "" });
+      await ctx.controller.setFreq({ uplinkHz: 435200000, uplinkMode: "" });
+      await ctx.cycle();
+
+      expect(ctx.sentAscii()).toEqual(["FA145900000;", "FB435200000;"]);
+      expect(vi.mocked(fireIpcEvent)).not.toHaveBeenCalled();
+    });
+
+    it("送信中のため設定できなかったトーンは、定期処理で再試行しないこと（従来どおり）", async () => {
+      await startSatelliteMode();
+      ctx.sim.txState = "2";
+      await ctx.run(ctx.controller.autoOff());
+      ctx.sim.txState = "0";
+      ctx.clear();
+
+      await ctx.cycle();
+
+      expect(ctx.sentAscii()).toEqual([]);
+    });
+  });
+
   describe("接続の異常", () => {
     it("起動から2秒間、無線機から一度も応答がない場合は、シリアルを切断し、受信タイムアウトを通知すること", async () => {
       ctx = createFt991Context();

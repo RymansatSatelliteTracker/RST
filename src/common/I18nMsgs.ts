@@ -227,6 +227,14 @@ export default class I18nMsgs {
     en: "Serial not connected",
     ja: "無線機が未接続です",
   };
+  public static readonly TRANSCEIVER_VFO_SHIFTED: I18nMsgItem = {
+    en: "The radio VFO was switched, so frequency control has been paused. Switch the VFO back on the radio.",
+    ja: "無線機のVFOが切り替えられたため、周波数の設定を停止しました。無線機のVFOを元に戻してください",
+  };
+  public static readonly TRANSCEIVER_VFO_RESTORED: I18nMsgItem = {
+    en: "The radio VFO was restored. Frequency control has resumed.",
+    ja: "無線機のVFOが元に戻ったため、周波数の設定を再開しました",
+  };
   public static readonly SERIAL_CONNECTION_FAILED: I18nMsgItem = {
     en: "Serial connection failed",
     ja: "シリアル接続に失敗しました",

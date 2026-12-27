@@ -1,18 +1,23 @@
 import Constant from "@/common/Constant.js";
+import I18nMsgs from "@/common/I18nMsgs.js";
 import type { AppConfigTransceiver } from "@/common/model/AppConfigModel.js";
+import { MessageModel } from "@/common/model/MessageModel.js";
 import type { DownlinkType, UplinkType } from "@/common/types/satelliteSettingTypes.js";
-import { ApiResponse } from "@/common/types/types.js";
+import { ApiResponse, type I18nMsgItem } from "@/common/types/types.js";
 import TransceiverUtil from "@/common/util/TransceiverUtil.js";
+import { fireIpcEvent } from "@/main/main.js";
 import TransceiverLock from "@/main/service/transceiver/controller/TransceiverLock.js";
 import TransceiverSerialControllerBase from "@/main/service/transceiver/controller/TransceiverSerialControllerBase.js";
 import TransceiverWaitTimer from "@/main/service/transceiver/controller/TransceiverWaitTimer.js";
 import type {
   TransceiverYaesuProtocol,
   YaesuNotify,
+  YaesuRxStatus,
 } from "@/main/service/transceiver/controller/yaesu/TransceiverYaesuProtocol.js";
 import TransceiverYaesuSerialIo from "@/main/service/transceiver/controller/yaesu/TransceiverYaesuSerialIo.js";
 import TransceiverYaesuState from "@/main/service/transceiver/controller/yaesu/TransceiverYaesuState.js";
 import AppMainLogger from "@/main/util/AppMainLogger.js";
+import I18nUtil4Main from "@/main/util/I18nUtil4Main.js";
 
 // 起動時に、無線機から一度も受信がない場合にタイムアウトとする時間（秒）
 const RECV_TIMEOUT_SEC_FOR_BOOT = 2;
@@ -165,7 +170,12 @@ export default class TransceiverYaesuController extends TransceiverSerialControl
         this.state.setReqRxFreqHz(rxFreqHz, true);
       }
       this.state.setReqRxMode(rxModeText, true);
-      await this.sendRx();
+
+      // 無線機側でVFOが切り替えられている場合などは書き込まず、要求を保持して、定期処理で送信する
+      const { canWrite } = await this.checkVfo();
+      if (canWrite) {
+        await this.sendRx();
+      }
 
       // サテライトモードの場合は、Txの周波数、運用モード、トーンも設定する
       if (this.state.isSatelliteMode) {
@@ -173,8 +183,10 @@ export default class TransceiverYaesuController extends TransceiverSerialControl
           this.state.setReqTxFreqHz(txFreqHz, true);
         }
         this.state.setReqTxMode(txModeText, true);
-        await this.sendTx();
-        await this.setupTone(txModeText, toneHz);
+        if (canWrite) {
+          await this.sendTx();
+        }
+        await this.setupTone(txModeText, toneHz, canWrite);
       }
 
       AppMainLogger.debug(`無線機AutoをOnにしました。`);
@@ -198,7 +210,8 @@ export default class TransceiverYaesuController extends TransceiverSerialControl
 
       AppMainLogger.debug(`無線機Auto Off処理を開始します。`);
       // トーンOff
-      await this.protocol.setTone(this.io, null);
+      const { canWrite } = await this.checkVfo();
+      await this.setTone(null, canWrite);
       AppMainLogger.debug(`無線機AutoをOffにしました。`);
     } finally {
       this.lock.release();
@@ -273,6 +286,11 @@ export default class TransceiverYaesuController extends TransceiverSerialControl
 
       // サテライトモードの設定を保持する
       this.state.isSatelliteMode = isSatelliteMode;
+      if (!isSatelliteMode) {
+        // VFOずれの検知は、サテライトモードOnの間のみ行う
+        this.state.isVfoShifted = false;
+        this.state.pendingTone = null;
+      }
 
       // 無線機に設定する
       await this.protocol.setSplit(this.io, isSatelliteMode);
@@ -290,8 +308,10 @@ export default class TransceiverYaesuController extends TransceiverSerialControl
       }
 
       // 現状の周波数、モードを取得し、画面に反映させる（サテライトモードのOn/Offによって、通知先（アップリンク／ダウンリンク）が変わるため）
-      const rx = await this.protocol.readRx(this.io);
-      if (rx) {
+      const { canWrite, rx } = this.isVfoCheckTarget()
+        ? await this.checkVfo()
+        : { canWrite: true, rx: await this.protocol.readRx(this.io) };
+      if (rx && canWrite) {
         this.applyRx(rx.freqHz, rx.modeText, true);
       }
     } finally {
@@ -360,6 +380,12 @@ export default class TransceiverYaesuController extends TransceiverSerialControl
       return;
     }
 
+    // VFOを切り替えながら書き込む機種は、書き込みの前に、VFOずれを確認する
+    if (this.isVfoCheckTarget()) {
+      await this.sendAndRecvWithVfoCheck(isWaiting);
+      return;
+    }
+
     // RSTから無線機への送信（Rx、Tx）
     let isRxSent = false;
     if (!isWaiting) {
@@ -376,6 +402,106 @@ export default class TransceiverYaesuController extends TransceiverSerialControl
         this.applyRx(rx.freqHz, rx.modeText, false);
       }
     }
+  }
+
+  /**
+   * （定期処理）VFOずれを確認した上で、無線機への周波数、モード、トーンの設定と、無線機側の操作の検知を行う
+   * VFOずれの検知中、送信中、読み取りの失敗時は、何も書き込まず、要求を保持して、次の周期に再試行する。
+   * @param isWaiting 無線機側の操作の後の、送信の一時停止中か（読み取りのみ行う）
+   */
+  private async sendAndRecvWithVfoCheck(isWaiting: boolean): Promise<void> {
+    const { canWrite, rx } = await this.checkVfo();
+    if (!canWrite || !rx) {
+      return;
+    }
+
+    let isRxSent = false;
+    if (!isWaiting) {
+      isRxSent = await this.sendRx();
+      await this.sendTx();
+      if (this.state.pendingTone) {
+        await this.setTone(this.state.pendingTone.toneHz, true);
+      }
+    }
+
+    // memo: Rxを設定した周期は、設定前に読み取った値のため、反映しない
+    if (!isRxSent) {
+      this.applyRx(rx.freqHz, rx.modeText, false);
+    }
+  }
+
+  /**
+   * VFOずれの確認が必要な状態か（VFOを切り替えながら書き込む機種で、サテライトモードOnの場合のみ）
+   */
+  private isVfoCheckTarget(): boolean {
+    return this.state.isSatelliteMode && typeof this.protocol.isTransmitting === "function";
+  }
+
+  /**
+   * 表示中のVFOを読み取り、無線機へ書き込んでよいかを確認する。VFOずれの検知、復帰もここで行う
+   * @returns canWrite：書き込んでよい場合はtrue（確認が不要な機種・状態では、読み取りを行わず常にtrue）、rx：読み取った値
+   */
+  private async checkVfo(): Promise<{ canWrite: boolean; rx: YaesuRxStatus | null }> {
+    if (!this.isVfoCheckTarget()) {
+      return { canWrite: true, rx: null };
+    }
+
+    const rx = await this.protocol.readRx(this.io);
+    if (!rx) {
+      AppMainLogger.debug(`表示中のVFOを確認できないため、無線機への設定を見送ります。`);
+      return { canWrite: false, rx: null };
+    }
+
+    if (!this.state.isTxVfoFreq(rx.freqHz)) {
+      if (this.state.isVfoShifted) {
+        this.onVfoRestored();
+      }
+      return { canWrite: true, rx };
+    }
+
+    // 送信中は、SPLITにより、Tx VFOの周波数が返る可能性があるため、VFOずれとはしない
+    // memo: 読み取りの直後に受信へ戻った場合の誤検知を防ぐため、受信中であることを確認した後に、読み取り直す
+    if (!this.state.isVfoShifted && (await this.protocol.isTransmitting?.(this.io)) === false) {
+      const retry = await this.protocol.readRx(this.io);
+      if (retry && this.state.isTxVfoFreq(retry.freqHz)) {
+        this.onVfoShifted(retry.freqHz);
+      }
+    }
+    return { canWrite: false, rx };
+  }
+
+  /**
+   * VFOずれを検知した場合の処理
+   */
+  private onVfoShifted(freqHz: number): void {
+    this.state.isVfoShifted = true;
+    AppMainLogger.warn(
+      `無線機のVFOが切り替えられたため、無線機への設定を停止します。Rx=${this.state.getRecvRxFreqHz()}Hz, 表示中=${freqHz}Hz`
+    );
+    this.fireNotice(Constant.GlobalEvent.NOTICE_ERR, I18nMsgs.TRANSCEIVER_VFO_SHIFTED);
+  }
+
+  /**
+   * VFOずれから復帰した場合の処理
+   */
+  private onVfoRestored(): void {
+    this.state.isVfoShifted = false;
+    AppMainLogger.info(`無線機のVFOが元に戻ったため、無線機への設定を再開します。`);
+    this.fireNotice(Constant.GlobalEvent.NOTICE_INFO, I18nMsgs.TRANSCEIVER_VFO_RESTORED);
+
+    // 検知中に、無線機側でTx VFOの値が変更された可能性があるため、Txは必ず送信する
+    // memo: Rxは、検知中の要求が保持されているため、要求がある場合のみ送信される
+    if (this.state.getReqTxFreqHz()) {
+      this.state.setReqTxFreqHz(this.state.getReqTxFreqHz(), true);
+    }
+    this.state.setReqTxMode(this.state.getReqTxMode(), true);
+  }
+
+  /**
+   * 通知メッセージをレンダラ側へ通知する（トースト表示される）
+   */
+  private fireNotice(type: MessageModel["type"], msg: I18nMsgItem): void {
+    fireIpcEvent("onNoticeMessage", new MessageModel(type, I18nUtil4Main.getMsg(msg)));
   }
 
   /**
@@ -449,16 +575,26 @@ export default class TransceiverYaesuController extends TransceiverSerialControl
   /**
    * TONE設定を無線機に送信する
    */
-  private async setupTone(modeText: string | null, toneHz: number | null): Promise<void> {
+  private async setupTone(modeText: string | null, toneHz: number | null, canWrite: boolean): Promise<void> {
     // 運用モードがTONE設定可能なモードでない場合（FM、FM-D以外の場合）はTONE Offを送信して処理終了
     // memo: FM、FM-DでのみTONE設定が可能なため
     if (modeText !== Constant.Transceiver.OpeMode.FM && modeText !== Constant.Transceiver.OpeMode.FM_D) {
-      await this.protocol.setTone(this.io, null);
+      await this.setTone(null, canWrite);
       return;
     }
 
     AppMainLogger.debug(`TONE設定（RST→無線機） ${toneHz ? toneHz : "Off"}`);
-    await this.protocol.setTone(this.io, toneHz ? toneHz : null);
+    await this.setTone(toneHz ? toneHz : null, canWrite);
+  }
+
+  /**
+   * トーンを無線機に設定する
+   * VFOずれの確認が必要な機種で、設定できなかった場合は、保留し、定期処理で再試行する。
+   * @param canWrite 無線機へ書き込んでよいか
+   */
+  private async setTone(toneHz: number | null, canWrite: boolean): Promise<void> {
+    const isDone = canWrite && (await this.protocol.setTone(this.io, toneHz));
+    this.state.pendingTone = !isDone && this.isVfoCheckTarget() ? { toneHz } : null;
   }
 
   /**

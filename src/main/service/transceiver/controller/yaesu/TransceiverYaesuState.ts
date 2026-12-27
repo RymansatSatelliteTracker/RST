@@ -1,3 +1,5 @@
+import TransceiverUtil from "@/common/util/TransceiverUtil.js";
+
 // RSTが無線機へ設定した値と同一の自動通知（AI）を、無線機側の操作と誤認しないために無視する時間（ミリ秒）
 const ECHO_IGNORE_MS = 500;
 
@@ -25,6 +27,14 @@ export default class TransceiverYaesuState {
   private isReqTxFreqForce = false;
   // 無線機へ最後に送信したTx周波数（0は未送信）
   private lastSentTxFreqHz = 0;
+
+  // Tx VFOへ最後に書き込んだ周波数（0は未書き込み）
+  // memo: lastSentTxFreqHzは、送信間引きの解除のため0に戻ることがあるため、VFOずれの判定用に別に保持する
+  private txVfoFreqHz = 0;
+  // VFOずれ（無線機側でTx VFOに切り替えられた状態）を検知中か
+  public isVfoShifted = false;
+  // 無線機に設定できず、保留しているトーン（toneHz=nullはトーンOff）。保留がない場合はnull
+  public pendingTone: { toneHz: number | null } | null = null;
 
   // 無線機から取得したRx周波数（0は未取得）
   private recvRxFreqHz = 0;
@@ -130,6 +140,7 @@ export default class TransceiverYaesuState {
    */
   public markTxFreqSent(freqHz: number): void {
     this.lastSentTxFreqHz = freqHz;
+    this.txVfoFreqHz = freqHz;
     this.isReqTxFreqForce = false;
     this.isReqTxFreqUpdate = false;
   }
@@ -146,6 +157,22 @@ export default class TransceiverYaesuState {
    */
   public skipTxFreq(): void {
     this.isReqTxFreqUpdate = false;
+  }
+
+  /**
+   * 表示中のVFOから読み取った周波数が、Tx VFOのものとみなせるか（VFOずれの可能性があるか）を返す
+   * Tx VFOへ書き込んだ周波数とバンドが一致し、かつRx VFOの周波数とバンドが異なる場合に、Tx VFOとみなす。
+   * memo: RxとTxのバンドが逆の衛星へ切り替えた直後は、RSTの要求値が先に入れ替わるため、要求値とは比較しない。
+   */
+  public isTxVfoFreq(freqHz: number): boolean {
+    if (!this.txVfoFreqHz || !this.recvRxFreqHz) {
+      return false;
+    }
+    const band = TransceiverUtil.analizeAmateurBandRange(freqHz);
+    return (
+      band === TransceiverUtil.analizeAmateurBandRange(this.txVfoFreqHz) &&
+      band !== TransceiverUtil.analizeAmateurBandRange(this.recvRxFreqHz)
+    );
   }
 
   /**
@@ -197,6 +224,9 @@ export default class TransceiverYaesuState {
     this.isReqTxModeUpdate = false;
     this.isReqTxFreqForce = false;
     this.lastSentTxFreqHz = 0;
+    this.txVfoFreqHz = 0;
+    this.isVfoShifted = false;
+    this.pendingTone = null;
     this.recvRxFreqHz = 0;
     this.currentRxMode = "";
     this.currentTxMode = "";

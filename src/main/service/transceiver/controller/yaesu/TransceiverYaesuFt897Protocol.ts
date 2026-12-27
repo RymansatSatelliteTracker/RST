@@ -228,7 +228,7 @@ export default class TransceiverYaesuFt897Protocol implements TransceiverYaesuPr
    * 送信中かを取得する
    * @returns 取得できなかった場合はnull
    */
-  private async isTransmitting(io: TransceiverYaesuSerialIo): Promise<boolean | null> {
+  public async isTransmitting(io: TransceiverYaesuSerialIo): Promise<boolean | null> {
     const res = await io.sendAndRecv(this.cmdMaker.makeGetTxStatus(), { expectBytes: 1, timeoutMs: RECV_TIMEOUT_MS });
     return res ? TransceiverYaesuFt897RecvParser.parseIsTransmitting(res) : null;
   }

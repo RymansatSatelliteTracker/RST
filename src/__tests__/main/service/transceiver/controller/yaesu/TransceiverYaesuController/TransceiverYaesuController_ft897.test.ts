@@ -6,6 +6,7 @@ import {
   disposeYaesuContext,
   type YaesuTestContext,
 } from "../../helpers/yaesuControllerTestUtil.js";
+import FakeSerialComm from "../../helpers/FakeSerialComm.js";
 import type { Ft897Simulator } from "../../helpers/YaesuRadioSimulators.js";
 
 vi.mock("@/main/common/SerialComm.js", async () => ({
@@ -210,10 +211,10 @@ describe("TransceiverYaesuController（FT-897）", () => {
       await ctx.cycle();
 
       expect(ctx.sentHex()).toEqual([
+        // 書き込みの前に、表示中のVFOを確認する（定期読み取りを兼ねる）
+        GET_FREQ_MODE,
         ...txOps(freqCmd(145900000)),
         ...txOps("0800000007"),
-        // Rxの設定がない周期は、読み取りを行う
-        GET_FREQ_MODE,
       ]);
       expect(ctx.sim.vfos[1].freqHz).toBe(145900000);
       // 処理後は、Rx VFOが表示されている
@@ -243,7 +244,7 @@ describe("TransceiverYaesuController（FT-897）", () => {
       await ctx.controller.setFreq({ uplinkHz: 145900500, uplinkMode: "" });
       await ctx.cycle();
 
-      expect(ctx.sentHex()).toEqual([...txOps(freqCmd(145900500)), GET_FREQ_MODE]);
+      expect(ctx.sentHex()).toEqual([GET_FREQ_MODE, ...txOps(freqCmd(145900500))]);
     });
 
     it("SSBの場合は、50Hz未満の更新は送信せず、50Hz以上の更新は送信すること", async () => {
@@ -260,7 +261,7 @@ describe("TransceiverYaesuController（FT-897）", () => {
 
       await ctx.controller.setFreq({ uplinkHz: 145900050, uplinkMode: "" });
       await ctx.cycle();
-      expect(ctx.sentHex()).toEqual([...txOps(freqCmd(145900050)), GET_FREQ_MODE]);
+      expect(ctx.sentHex()).toEqual([GET_FREQ_MODE, ...txOps(freqCmd(145900050))]);
     });
 
     it("送信間引きで送信しなかった値との差は、次の更新で、前回送信した値からの差として判定すること", async () => {
@@ -279,7 +280,7 @@ describe("TransceiverYaesuController（FT-897）", () => {
       await ctx.controller.setFreq({ uplinkHz: 145900550, uplinkMode: "" });
       await ctx.cycle();
 
-      expect(ctx.sentHex()).toEqual([...txOps(freqCmd(145900550)), GET_FREQ_MODE]);
+      expect(ctx.sentHex()).toEqual([GET_FREQ_MODE, ...txOps(freqCmd(145900550))]);
     });
 
     it("Txの運用モードを変更した場合は、周波数の差が閾値未満でも、周波数も送信すること", async () => {
@@ -293,7 +294,7 @@ describe("TransceiverYaesuController（FT-897）", () => {
       await ctx.controller.setFreq({ uplinkHz: 145900100, uplinkMode: "" });
       await ctx.cycle();
 
-      expect(ctx.sentHex()).toEqual([...txOps(freqCmd(145900100)), ...txOps("0100000007"), GET_FREQ_MODE]);
+      expect(ctx.sentHex()).toEqual([GET_FREQ_MODE, ...txOps(freqCmd(145900100)), ...txOps("0100000007")]);
     });
 
     it("強制設定（isForce）の場合は、差が閾値未満でも送信すること", async () => {
@@ -306,7 +307,7 @@ describe("TransceiverYaesuController（FT-897）", () => {
       await ctx.controller.setFreq({ uplinkHz: 145900000, uplinkMode: "" }, true);
       await ctx.cycle();
 
-      expect(ctx.sentHex()).toEqual([...txOps(freqCmd(145900000)), GET_FREQ_MODE]);
+      expect(ctx.sentHex()).toEqual([GET_FREQ_MODE, ...txOps(freqCmd(145900000))]);
     });
 
     it("送信中は、Tx VFOの設定を行わず、要求を保持して、受信に戻った次の周期に送信すること", async () => {
@@ -315,13 +316,13 @@ describe("TransceiverYaesuController（FT-897）", () => {
       ctx.sim.isTransmitting = true;
 
       await ctx.cycle();
-      // VFOは切り替えず、送信ステータスの確認のみ（周波数の設定の後、読み取り）
-      expect(ctx.sentHex()).toEqual([GET_TX_STATUS, GET_FREQ_MODE]);
+      // VFOは切り替えず、送信ステータスの確認のみ（表示中のVFOの読み取りの後）
+      expect(ctx.sentHex()).toEqual([GET_FREQ_MODE, GET_TX_STATUS]);
       ctx.clear();
 
       ctx.sim.isTransmitting = false;
       await ctx.cycle();
-      expect(ctx.sentHex()).toEqual([...txOps(freqCmd(145900000)), GET_FREQ_MODE]);
+      expect(ctx.sentHex()).toEqual([GET_FREQ_MODE, ...txOps(freqCmd(145900000))]);
     });
   });
 
@@ -455,6 +456,180 @@ describe("TransceiverYaesuController（FT-897）", () => {
     });
   });
 
+  describe("VFOずれの検知中の書き込み停止（サテライトモードOn）", () => {
+    /** 通知（トースト）の種別の一覧 */
+    const notices = () =>
+      vi.mocked(fireIpcEvent).mock.calls.map(([, message]) => (message as { type: string } | undefined)?.type);
+
+    /**
+     * Rx=437.8MHz（VFO-A）、Tx=145.99MHz（VFO-B）を設定した状態にする
+     */
+    async function startWithRxTx() {
+      await startSatelliteMode();
+      await ctx.controller.setFreq({ downlinkHz: 437800000, downlinkMode: "" });
+      await ctx.controller.setFreq({ uplinkHz: 145990000, uplinkMode: "" });
+      await ctx.cycle();
+      expect(ctx.sim.vfos.map((v) => v.freqHz)).toEqual([437800000, 145990000]);
+      ctx.clear();
+      mockWarn.mockClear();
+      vi.mocked(fireIpcEvent).mockClear();
+    }
+
+    it("無線機側でTx VFOに切り替えられた場合は、Rx・Txの要求が毎周期あっても書き込まず、1回だけ通知すること", async () => {
+      await startWithRxTx();
+      ctx.sim.displayed = 1;
+
+      for (let i = 1; i <= 3; i++) {
+        await ctx.controller.setFreq({ downlinkHz: 437800000 + i * 1000, downlinkMode: "" });
+        await ctx.controller.setFreq({ uplinkHz: 145990000 - i * 1000, uplinkMode: "" });
+        await ctx.cycle();
+      }
+
+      expect(ctx.sentHex()).toEqual([GET_FREQ_MODE, GET_TX_STATUS, GET_FREQ_MODE, GET_FREQ_MODE, GET_FREQ_MODE]);
+      expect(ctx.sim.vfos.map((v) => v.freqHz)).toEqual([437800000, 145990000]);
+      expect(notices()).toEqual([Constant.GlobalEvent.NOTICE_ERR]);
+      expect(mockWarn).toHaveBeenCalledTimes(1);
+      expect(ctx.freqCb).not.toHaveBeenCalled();
+    });
+
+    it("VFOが元に戻された場合は、通知し、最新のRx・Txを正しいVFOに書き込むこと", async () => {
+      await startWithRxTx();
+      ctx.sim.displayed = 1;
+      await ctx.controller.setFreq({ downlinkHz: 437801000, downlinkMode: "" });
+      await ctx.controller.setFreq({ uplinkHz: 145989000, uplinkMode: "" });
+      await ctx.cycle();
+      await ctx.controller.setFreq({ uplinkHz: 145985000, uplinkMode: "" });
+      await ctx.cycle();
+
+      ctx.sim.displayed = 0;
+      await ctx.cycle();
+
+      expect(ctx.sim.vfos.map((v) => v.freqHz)).toEqual([437801000, 145985000]);
+      expect(ctx.sim.displayed).toBe(0);
+      expect(notices()).toEqual([Constant.GlobalEvent.NOTICE_ERR, Constant.GlobalEvent.NOTICE_INFO]);
+    });
+
+    it("要求がなくても、検知中に無線機側で変更されたTxの周波数は、復帰時に設定し直すこと", async () => {
+      await startWithRxTx();
+      ctx.sim.displayed = 1;
+      await ctx.cycle();
+      ctx.sim.vfos[1].freqHz = 145900000;
+
+      ctx.sim.displayed = 0;
+      await ctx.cycle();
+
+      expect(ctx.sim.vfos.map((v) => v.freqHz)).toEqual([437800000, 145990000]);
+    });
+
+    it("送信中にTx VFOの周波数が読み取れた場合は、書き込みを見送り、通知しないこと。受信に戻ると書き込むこと", async () => {
+      await startWithRxTx();
+      ctx.sim.displayed = 1;
+      ctx.sim.isTransmitting = true;
+      await ctx.controller.setFreq({ downlinkHz: 437801000, downlinkMode: "" });
+      await ctx.cycle();
+      expect(ctx.sentHex()).toEqual([GET_FREQ_MODE, GET_TX_STATUS]);
+
+      ctx.sim.displayed = 0;
+      ctx.sim.isTransmitting = false;
+      await ctx.cycle();
+
+      expect(ctx.sim.vfos[0].freqHz).toBe(437801000);
+      expect(notices()).toEqual([]);
+    });
+
+    it("読み取りの直後に受信へ戻った場合（再確認でRx VFOに戻っている場合）は、VFOずれとしないこと", async () => {
+      await startWithRxTx();
+      ctx.sim.displayed = 1;
+      const original = ctx.sim.respond;
+      FakeSerialComm.responder = (sent) => {
+        const res = original(sent);
+        // 送信ステータスの応答と同時に、Rx VFOの表示に戻る
+        if (Buffer.from(sent).toString("hex") === GET_TX_STATUS) {
+          ctx.sim.displayed = 0;
+        }
+        return res;
+      };
+
+      await ctx.cycle();
+
+      expect(notices()).toEqual([]);
+    });
+
+    it("周波数を読み取れない場合は、書き込みを見送り、読み取れるようになった周期に書き込むこと", async () => {
+      await startWithRxTx();
+      ctx.sim.muted = true;
+      await ctx.controller.setFreq({ downlinkHz: 437801000, downlinkMode: "" });
+      await ctx.cycle();
+      expect(ctx.sentHex()).toEqual([GET_FREQ_MODE]);
+
+      ctx.sim.muted = false;
+      await ctx.cycle();
+
+      expect(ctx.sim.vfos[0].freqHz).toBe(437801000);
+      expect(notices()).toEqual([]);
+    });
+
+    it("RxとTxのバンドが逆の衛星へ切り替えた場合は、VFOずれと誤判定せず、書き込むこと", async () => {
+      await startWithRxTx();
+
+      await ctx.controller.setFreq({ downlinkHz: 145900000, downlinkMode: "" });
+      await ctx.controller.setFreq({ uplinkHz: 435100000, uplinkMode: "" });
+      await ctx.cycle();
+      await ctx.cycle();
+
+      expect(ctx.sim.vfos.map((v) => v.freqHz)).toEqual([145900000, 435100000]);
+      expect(notices()).toEqual([]);
+    });
+
+    it("検知中にAutoOnした場合は、書き込まずに保持し、復帰後に、周波数・運用モード・トーンを設定すること", async () => {
+      await startWithRxTx();
+      ctx.sim.displayed = 1;
+
+      await ctx.run(ctx.controller.initAutoOn(145900000, 435100000, "FM", "USB", 88.5));
+      expect(ctx.sentHex()).toEqual([GET_FREQ_MODE, GET_TX_STATUS, GET_FREQ_MODE]);
+
+      ctx.sim.displayed = 0;
+      await ctx.cycle();
+
+      expect(ctx.sim.vfos).toEqual([
+        { freqHz: 435100000, mode: 0x01 },
+        { freqHz: 145900000, mode: 0x08 },
+      ]);
+      expect(ctx.sim.toneMode).toBe("4a");
+      expect(ctx.sim.toneFreq).toBe("08850885");
+      ctx.clear();
+
+      // 設定済みのトーンは、再送しない
+      await ctx.cycle();
+      expect(ctx.sentHex()).toEqual([GET_FREQ_MODE]);
+    });
+
+    it("送信中にAutoOffした場合は、受信に戻った後に、トーンをOffにすること", async () => {
+      await startWithRxTx();
+      ctx.sim.isTransmitting = true;
+      await ctx.run(ctx.controller.autoOff());
+      expect(ctx.sim.toneMode).toBe("");
+
+      ctx.sim.isTransmitting = false;
+      await ctx.cycle();
+
+      expect(ctx.sim.toneMode).toBe("8a");
+    });
+
+    it("サテライトモードOffにすると、検知状態を解除し、書き込みの前の確認も行わないこと", async () => {
+      await startWithRxTx();
+      ctx.sim.displayed = 1;
+      await ctx.cycle();
+      await ctx.run(ctx.controller.setSatelliteMode(false));
+      ctx.clear();
+
+      await ctx.controller.setFreq({ downlinkHz: 145800000, downlinkMode: "" });
+      await ctx.cycle();
+
+      expect(ctx.sentHex()).toEqual([freqCmd(145800000)]);
+    });
+  });
+
   describe("initAutoOn / autoOff", () => {
     it("サテライトモードOff：Rxの周波数・運用モードのみを設定すること", async () => {
       ctx = createFt897Context();
@@ -472,6 +647,8 @@ describe("TransceiverYaesuController（FT-897）", () => {
       await ctx.run(ctx.controller.initAutoOn(145900000, 435100000, "FM", "USB", 88.5));
 
       expect(ctx.sentHex()).toEqual([
+        // 表示中のVFOの確認
+        GET_FREQ_MODE,
         // Rx
         freqCmd(435100000),
         "0100000007",
@@ -519,7 +696,7 @@ describe("TransceiverYaesuController（FT-897）", () => {
 
       await ctx.run(ctx.controller.autoOff());
 
-      expect(ctx.sentHex()).toEqual(txOps("8a0000000a"));
+      expect(ctx.sentHex()).toEqual([GET_FREQ_MODE, ...txOps("8a0000000a")]);
     });
 
     it("シリアル未接続の場合は、何もしないこと", async () => {
