@@ -468,16 +468,22 @@ export default class TransceiverYaesuController extends TransceiverSerialControl
       return { canWrite: false, rx: null };
     }
 
-    if (!this.state.isTxVfoFreq(rx.freqHz)) {
-      if (this.state.isVfoShifted) {
+    // VFOずれの検知中は、Rx VFOに戻るまで書き込まない
+    if (this.state.isVfoShifted) {
+      const isRestored = this.state.isRxVfoFreq(rx.freqHz);
+      if (isRestored) {
         this.onVfoRestored();
       }
+      return { canWrite: isRestored, rx };
+    }
+
+    if (!this.state.isTxVfoFreq(rx.freqHz)) {
       return { canWrite: true, rx };
     }
 
     // 送信中は、SPLITにより、Tx VFOの周波数が返る可能性があるため、VFOずれとはしない
     // memo: 読み取りの直後に受信へ戻った場合の誤検知を防ぐため、受信中であることを確認した後に、読み取り直す
-    if (!this.state.isVfoShifted && (await this.protocol.isTransmitting?.(this.io)) === false) {
+    if ((await this.protocol.isTransmitting?.(this.io)) === false) {
       const retry = await this.protocol.readRx(this.io);
       if (retry && this.state.isTxVfoFreq(retry.freqHz)) {
         this.onVfoShifted(retry.freqHz);
@@ -529,8 +535,27 @@ export default class TransceiverYaesuController extends TransceiverSerialControl
       return false;
     }
 
-    let isSent = false;
+    if (!this.protocol.isFreqShiftedByMode) {
+      const isFreqSent = await this.sendRxFreq();
+      const isModeSent = await this.sendRxMode();
+      return isFreqSent || isModeSent;
+    }
 
+    // 運用モードの変更で周波数が動く機種は、運用モード→周波数の順に送信する
+    const isModeSent = await this.sendRxMode();
+    if (isModeSent && !this.state.isReqRxFreqUpdate && this.state.getRecvRxFreqHz()) {
+      // 運用モードのみの変更の場合は、変更前の周波数を設定し直す
+      this.state.setReqRxFreqHz(this.state.getRecvRxFreqHz(), true);
+    }
+    const isFreqSent = await this.sendRxFreq();
+    return isModeSent || isFreqSent;
+  }
+
+  /**
+   * Rxの周波数の要求を、無線機へ送信する
+   * @returns 送信した場合はtrue
+   */
+  private async sendRxFreq(): Promise<boolean> {
     if (this.state.isReqRxFreqUpdate) {
       const freqHz = this.state.getReqRxFreqHz();
       AppMainLogger.debug(`${this.comId}：Rx周波数（RST→無線機） ${freqHz}`);
@@ -540,21 +565,27 @@ export default class TransceiverYaesuController extends TransceiverSerialControl
         const rounded = this.roundFreq(freqHz);
         this.state.setRecvRxFreqHz(rounded);
         this.state.markRxSent(rounded, null);
-        isSent = true;
+        return true;
       }
     }
+    return false;
+  }
 
+  /**
+   * Rxの運用モードの要求を、無線機へ送信する
+   * @returns 送信した場合はtrue
+   */
+  private async sendRxMode(): Promise<boolean> {
     if (this.state.isReqRxModeUpdate) {
       const modeText = this.state.getReqRxMode();
       AppMainLogger.debug(`${this.comId}：Rx運用モード（RST→無線機） ${modeText}`);
       if (await this.protocol.setMode(this.io, "RX", modeText)) {
         this.state.isReqRxModeUpdate = false;
         this.state.markRxSent(null, modeText);
-        isSent = true;
+        return true;
       }
     }
-
-    return isSent;
+    return false;
   }
 
   /**
@@ -565,6 +596,30 @@ export default class TransceiverYaesuController extends TransceiverSerialControl
       return;
     }
 
+    if (!this.protocol.isFreqShiftedByMode) {
+      await this.sendTxFreq();
+      await this.sendTxMode();
+      return;
+    }
+
+    // 運用モードの変更で周波数が動く機種は、運用モード→周波数の順に送信する
+    if (this.state.isReqTxModeUpdate) {
+      if (!(await this.sendTxMode())) {
+        // 運用モードを設定できなかった場合（送信中など）は、次の周期に、両方を送信する
+        return;
+      }
+      if (this.state.getReqTxFreqHz()) {
+        // 運用モードのみの変更の場合も、周波数を設定し直す
+        this.state.setReqTxFreqHz(this.state.getReqTxFreqHz(), true);
+      }
+    }
+    await this.sendTxFreq();
+  }
+
+  /**
+   * Txの周波数の要求を、無線機へ送信する
+   */
+  private async sendTxFreq(): Promise<void> {
     if (this.state.isReqTxFreqUpdate) {
       const freqHz = this.state.getReqTxFreqHz();
       // 前回送信した値からの変化が小さい場合は、送信しない（Tx周波数の設定が受信に影響する機種で、設定の頻度を抑えるため）
@@ -578,14 +633,22 @@ export default class TransceiverYaesuController extends TransceiverSerialControl
         }
       }
     }
+  }
 
+  /**
+   * Txの運用モードの要求を、無線機へ送信する
+   * @returns 送信した場合はtrue
+   */
+  private async sendTxMode(): Promise<boolean> {
     if (this.state.isReqTxModeUpdate) {
       const modeText = this.state.getReqTxMode();
       AppMainLogger.debug(`${this.comId}：Tx運用モード（RST→無線機） ${modeText}`);
       if (await this.protocol.setMode(this.io, "TX", modeText)) {
         this.state.isReqTxModeUpdate = false;
+        return true;
       }
     }
+    return false;
   }
 
   /**

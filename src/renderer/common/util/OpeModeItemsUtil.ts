@@ -40,4 +40,19 @@ export default class OpeModeItemsUtil {
       .filter((mode) => mode !== Constant.Transceiver.OpeMode.DV)
       .map((mode) => ({ title: device?.modeLabels?.[mode] ?? mode, value: mode }));
   }
+
+  /**
+   * 運用モードの、選択後の表示文字列を返す
+   *
+   * 機種定義のshowModeLabelInSelectionがtrueの場合のみ、選択肢と同じラベル（例：USB-D(DIG)）を返す。
+   * それ以外は、運用モード名（例：USB-D）を返す（ラベルが長い機種は、選択欄に収まらないため）。
+   * @param device 選択中の無線機の機種定義（無線機が未設定の場合はnull）
+   * @param mode 選択中の運用モード名
+   */
+  public static getSelectionText(device: AppConfigTransceiverDevice | null | undefined, mode: string): string {
+    if (!device?.showModeLabelInSelection) {
+      return mode;
+    }
+    return device.modeLabels?.[mode] ?? mode;
+  }
 }

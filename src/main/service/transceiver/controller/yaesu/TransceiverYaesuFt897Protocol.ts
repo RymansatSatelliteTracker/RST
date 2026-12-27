@@ -37,6 +37,8 @@ export default class TransceiverYaesuFt897Protocol implements TransceiverYaesuPr
   public readonly pollEveryCycles = 1;
   public readonly freqResolutionHz = 10;
   public readonly interCommandDelayMs = INTER_COMMAND_DELAY_MS;
+  // memo: 実機では、DIGと他のモードを切り替えると、周波数が2120Hz動く（2026-12-28 確認）
+  public readonly isFreqShiftedByMode = true;
 
   private readonly cmdMaker = new TransceiverYaesuFt897CmdMaker();
   // Rx VFOが表示されているか（接続時に表示されているVFOを、Rx VFOとみなす）

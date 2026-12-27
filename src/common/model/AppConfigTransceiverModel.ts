@@ -35,4 +35,6 @@ export class AppConfigTransceiverDevice {
   public supportedModes?: string[];
   // 運用モードの表示ラベル（キー：RSTのモード名、値：選択肢に表示する文字列）。省略したモードはモード名をそのまま表示
   public modeLabels?: Record<string, string>;
+  // 運用モードの選択後の表示にも、modeLabelsのラベルを使うか（省略時は使わず、モード名のみを表示）
+  public showModeLabelInSelection?: boolean;
 }

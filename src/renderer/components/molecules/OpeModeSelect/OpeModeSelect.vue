@@ -11,8 +11,12 @@
     hide-details
     class="selectbox"
   >
-    <!-- 選択後の表示は、機種ごとのラベル（例：USB-D(DIG)）ではなく、運用モード名（例：USB-D）のみとする（選択欄の幅が狭いため） -->
-    <template #selection="{ item }">{{ item.value }}</template>
+    <!-- 選択後の表示は、運用モード名（例：USB-D）とする。機種定義で指定された機種（FT-897）のみ、ラベル（例：USB-D(DIG)）とする -->
+    <template #selection="{ item }">
+      <span :class="{ ope_mode_label: OpeModeItemsUtil.getSelectionText(currentDevice, item.value) !== item.value }">{{
+        OpeModeItemsUtil.getSelectionText(currentDevice, item.value)
+      }}</span>
+    </template>
   </v-select>
 </template>
 
@@ -28,4 +32,21 @@ const opeModeItems = computed(() => OpeModeItemsUtil.buildItems(currentDevice.va
 const opeMode = defineModel<string>("opeMode");
 </script>
 
-<style lang="scss" scoped></style>
+<style lang="scss" scoped>
+// 選択後の表示がラベル（例：USB-D(DIG)）の場合に、括弧の前などで折り返さないようにする
+.ope_mode_label {
+  white-space: nowrap;
+}
+// 欄の幅が狭い画面（衛星設定ダイアログ）でも、ラベルが欄に収まるように、文字と余白を小さくする
+.selectbox {
+  container-type: inline-size;
+}
+@container (max-width: 140px) {
+  .ope_mode_label {
+    font-size: 12px;
+  }
+  .selectbox :deep(.v-field:has(.ope_mode_label)) {
+    padding-inline-end: 4px;
+  }
+}
+</style>

@@ -50,6 +50,12 @@ export interface TransceiverYaesuProtocol {
   /** コマンド間の最小間隔（ミリ秒）。無線機が連続したコマンドを処理しきれない機種向け（0は間隔なし） */
   readonly interCommandDelayMs: number;
 
+  /**
+   * 運用モードの変更で、無線機の周波数が動く機種か（FT-897のみtrue）
+   * trueの場合、コントローラは、運用モード→周波数の順に設定し、運用モードのみを変更した場合も、周波数を設定し直す。
+   */
+  readonly isFreqShiftedByMode?: boolean;
+
   /** 接続直後の初期化（AI有効化、SPLIT OFFの送信など） */
   init(io: TransceiverYaesuSerialIo): Promise<void>;
 

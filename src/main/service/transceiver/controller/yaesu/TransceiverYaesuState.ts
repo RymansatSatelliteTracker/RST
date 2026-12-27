@@ -203,6 +203,17 @@ export default class TransceiverYaesuState {
   }
 
   /**
+   * 表示中のVFOから読み取った周波数が、Rx VFOのものとみなせるか（VFOずれから復帰したか）を返す
+   * memo: 「Tx VFOのバンドと異なる」ことでは判定しない。Tx VFOがアマチュアバンドの範囲外（146MHz超など）に変更されると、
+   *       復帰と誤判定し、RxとTxを逆のVFOに書き込んでしまうため。
+   */
+  public isRxVfoFreq(freqHz: number): boolean {
+    return (
+      TransceiverUtil.analizeAmateurBandRange(freqHz) === TransceiverUtil.analizeAmateurBandRange(this.recvRxFreqHz)
+    );
+  }
+
+  /**
    * 無線機から取得したRx周波数をセットする
    */
   public setRecvRxFreqHz(freqHz: number): void {

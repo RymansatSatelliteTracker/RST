@@ -110,6 +110,14 @@ describe("無線機定義ファイル（transceiver.json）の内容", () => {
     });
   });
 
+  it("選択後の表示にもラベルを使う機種は、FT-897のみであること", () => {
+    const names = allDevices()
+      .filter(({ device }) => device.showModeLabelInSelection)
+      .map(({ name }) => name);
+
+    expect(names).toEqual(["Yaesu Musen FT-897 / FT-897D"]);
+  });
+
   it("FT-991は、RTTYを使用できるモードに含み、USB-D/LSB-D/FM-DをDATA-xxxとして表示すること", () => {
     const device = findYaesu(Constant.Transceiver.TransceiverId.YAESU_FT991);
 

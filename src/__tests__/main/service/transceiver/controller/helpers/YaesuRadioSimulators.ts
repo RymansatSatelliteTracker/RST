@@ -3,6 +3,10 @@
  * FakeSerialComm の応答生成関数（respond）として使用する。
  */
 
+// FT-897の運用モードDIGのコードと、DIGと他のモードの切り替えで周波数が動く幅（Hz、実機で確認した値）
+const DIG_MODE = 0x0a;
+const DIG_FREQ_SHIFT_HZ = 2120;
+
 /**
  * FT-897のシミュレータ
  * - VFO-A、VFO-Bの状態と、表示中のVFOを保持する。
@@ -53,7 +57,13 @@ export class Ft897Simulator {
           ) * 10;
         return [ack];
       // 運用モードの設定
+      // memo: 実機は、DIGと他のモードを切り替えると、周波数が2120Hz動く
       case 0x07:
+        if (this.current.mode !== DIG_MODE && b[0] === DIG_MODE) {
+          this.current.freqHz -= DIG_FREQ_SHIFT_HZ;
+        } else if (this.current.mode === DIG_MODE && b[0] !== DIG_MODE) {
+          this.current.freqHz += DIG_FREQ_SHIFT_HZ;
+        }
         this.current.mode = b[0];
         return [ack];
       // VFOの切り替え
