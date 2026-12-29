@@ -53,9 +53,10 @@ const readFreq = async (page: Page, testId: string): Promise<string> => {
 
 /**
  * セレクトボックスの選択中の表示名を返す
+ * MEMO: 選択値の表示をスロットで変更している場合（運用モード）は .v-select__selection-text が出力されないため、親要素から読み取る
  */
 const readSelected = async (page: Page, testId: string): Promise<string> => {
-  const text = await page.getByTestId(testId).locator(".v-select__selection-text").textContent();
+  const text = await page.getByTestId(testId).locator(".v-select__selection").textContent();
   return (text ?? "").trim();
 };
 

@@ -6,66 +6,79 @@
 
 ## 1. 環境構築
 
-### node環境の構築
+Node.js と npm は、全員が同じ版を使います。版が異なると、`npm ci` や `npm run` は `EBADDEVENGINES` エラーで止まります。
+
+### セットアップ
+
+以下のスクリプトで、fnm（Node.js のバージョン管理ツール）、Node.js、npm、ライブラリを導入します。
+RST や `npm run app:dev` を実行中の場合は、終了してから実行してください。
 
 #### Windows
 
-- nodeのバージョン管理はfnmを使用した場合の手順を記載する。fnm以外を使用する場合は適宜読み替える事。
-- PCにnode, nodist, Voltaがインストールされている場合、アンインストールする。
-- 注意）nodistをアンインストールした後、$HOME\.npmrc 内のnodistの記載を手動で削除する。
-
-```bash
-# fnmのインストール
-winget install Schniz.fnm
-
-# fnmの初期化（PowerShell）
-## プロファイルを開く
-notepad $PROFILE
-## 以下の1行を追記
-fnm env --use-on-cd | Out-String | Invoke-Expression
-## 保存後に反映
-. $PROFILE
-
-# nodeのインストール
-fnm install 22
-fnm use 22
-fnm default 22
-
-# ライブラリなどのインストール
-npm ci
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts/setup.ps1
 ```
 
-##### fnmの初期化（Windows Git Bashを使用する場合）
-
-- Windows Git Bashを利用する場合は、以下を設定してください。
-
-```bash
-# .bashrcを開く
-nano ~/.bashrc
-# 以下の1行を追記して保存
-eval "$(fnm env --use-on-cd)"
-```
+- PowerShell 7 を使用する場合は、`powershell` を `pwsh` に読み替えてください。（プロファイルの場所が異なるため）
 
 #### Mac
 
-- PCにnode, nodebrew, Voltaがインストールされている場合、アンインストールする
+Homebrew が必要です。
 
 ```bash
-# fnmのインストール
+bash scripts/setup.sh
+```
+
+完了後、新しいターミナルを開いてください。以降は、このフォルダに移動すると Node.js の版が自動で切り替わります。
+
+- Volta、nodist、nodebrew などのバージョン管理ツールは、fnm と競合することがあるため、アンインストールしてください。
+- nodistをアンインストールした後は、$HOME\.npmrc 内のnodistの記載を手動で削除してください。
+
+### 手動でセットアップする場合
+
+#### fnmのインストールと初期化
+
+```bash
+# Windows
+winget install Schniz.fnm
+# Mac
 brew install fnm
+```
 
-# fnmの初期化
-echo 'eval "$(fnm env --use-on-cd)"' >> ~/.zshrc
-source ~/.zshrc
+使用するシェルの設定ファイルに、以下の1行を追記し、ターミナルを開き直します。
 
-# nodeのインストール
-fnm install 22
-fnm use 22
-fnm default 22
+| シェル           | 設定ファイル | 追記する内容                                             |
+| ---------------- | ------------ | -------------------------------------------------------- |
+| PowerShell       | `$PROFILE`   | `fnm env --use-on-cd \| Out-String \| Invoke-Expression` |
+| Windows Git Bash | `~/.bashrc`  | `eval "$(fnm env --use-on-cd)"`                          |
+| Mac（zsh）       | `~/.zshrc`   | `eval "$(fnm env --use-on-cd)"`                          |
 
-# ライブラリなどのインストール
+#### Node.js、npm、ライブラリのインストール
+
+```bash
+# Node.js（版は .node-version から読み込まれる）
+fnm install
+fnm use
+
+# npm（版は package.json の devEngines.packageManager.version に合わせる）
+npm install -g npm@11.19.1
+
+# ライブラリ
 npm ci
 ```
+
+### `EBADDEVENGINES` エラーが出る場合
+
+Node.js または npm の版が、プロジェクトの定義と異なります。
+ターミナルを開き直しても解消しない場合は、セットアップのスクリプトを再実行してください。
+
+### Node.js / npm の版を更新する場合
+
+1. 以下を変更する。
+   - Node.js：`.node-version` と、`package.json` の `devEngines.runtime.version`（両方を同じ値にする）
+   - npm：`package.json` の `devEngines.packageManager.version` と、上記の手動手順の版
+2. セットアップのスクリプトを再実行し、テストが成功することを確認する。
+3. マージ後、メンバーにセットアップのスクリプトの再実行を依頼する。
 
 ## 2. 実行方法
 
@@ -133,6 +146,16 @@ npx playwright test ファイル名の一部 --list
   起動時の設定・衛星データは、`fixtures.ts` の `testData`（`test.use` で指定）で用意します。未指定の場合は、衛星なしの基本の設定で起動します。
 - RSTを起動したままでも実行できます（ユーザディレクトリが分かれるため、二重起動の判定に当たりません）。
 - 無線機・ローテータは接続しません。無線機の接続が必要な操作（Auto ONなど）は、E2Eテストの対象外です。
+
+### CI（GitHub Actions）
+
+`develop` へのPRとpushで、以下を自動で実行します（`.github/workflows/ci.yml`）。
+
+- `static`：Lint、型チェック
+- `unit`：UT
+- `e2e`：E2Eテスト
+
+E2Eテストが失敗した場合は、失敗時の画面の状態（`error-context.md`）を、実行結果の「Summary」ページの「Artifacts」（`e2e-test-results`）からダウンロードできます。（保存期間：7日）
 
 ### 4. デバッグ
 
