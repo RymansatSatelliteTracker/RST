@@ -4,6 +4,11 @@ import TransceiverUtil from "@/common/util/TransceiverUtil.js";
 const ECHO_IGNORE_MS = 500;
 
 /**
+ * 無線機への設定要求の種類
+ */
+export type YaesuReqItem = "rxFreq" | "txFreq" | "rxMode" | "txMode";
+
+/**
  * RSTとYAESU無線機の周波数とモードの値と更新状態を保持するクラス
  * （ICOM用の TransceiverIcomState から、YAESUでは不要な概念（メイン/サブ切替、データモード、Rx読み取り待ち）を除いたもの）
  */
@@ -22,6 +27,13 @@ export default class TransceiverYaesuState {
   public isReqTxFreqUpdate = false;
   public isReqRxModeUpdate = false;
   public isReqTxModeUpdate = false;
+
+  // 要求番号（要求を受け付けるたびに進める。送信の完了を待つ間に、新しい要求が届いたかの判定用）
+  private readonly reqSeq: Record<YaesuReqItem, number> = { rxFreq: 0, txFreq: 0, rxMode: 0, txMode: 0 };
+  // 強制設定の要求の番号（送信の完了を待つ間に届いた要求が、強制設定かの判定用）
+  private readonly forceSeq = { rxFreq: 0, txFreq: 0 };
+  // Rx周波数を送信中か（送信の完了待ちを含む）
+  private isRxFreqSending = false;
 
   // 未送信のRx周波数の要求が、強制設定（AutoOnなど）によるものか（無線機側の操作より優先する）
   public isReqRxFreqForce = false;
@@ -72,7 +84,8 @@ export default class TransceiverYaesuState {
     // 無線機の現在の値と同じ場合は、送信不要のため、残っている要求も取り下げる
     // memo: 無線機側の操作をRSTへ通知すると、画面から同じ値の要求が返ってくる。これを未送信の要求として残すと、
     //       送信の一時停止中に続けて行われた操作を検知できず、停止の解除後に、古い値で上書きしてしまう。
-    if (!isForce && this.recvRxFreqHz === freqHz) {
+    // memo: 送信中は、無線機の値が変わる途中のため、送信前の値へ戻す要求も、取り下げずに受け付ける。
+    if (!isForce && !this.isRxFreqSending && this.recvRxFreqHz === freqHz) {
       this.reqRxFreqHz = freqHz;
       this.cancelReqRxFreq();
       return;
@@ -81,14 +94,16 @@ export default class TransceiverYaesuState {
       return;
     }
     this.reqRxFreqHz = freqHz;
+    this.reqSeq.rxFreq += 1;
     this.isReqRxFreqUpdate = true;
     if (isForce) {
       this.isReqRxFreqForce = true;
+      this.forceSeq.rxFreq = this.reqSeq.rxFreq;
     }
   }
 
   /**
-   * 未送信のRx周波数の要求を取り下げる（送信した場合、送信不要の場合、無線機側の操作を優先する場合）
+   * 未送信のRx周波数の要求を取り下げる（送信不要の場合、無線機側の操作を優先する場合）
    */
   public cancelReqRxFreq(): void {
     this.isReqRxFreqUpdate = false;
@@ -104,9 +119,11 @@ export default class TransceiverYaesuState {
       return;
     }
     this.reqTxFreqHz = freqHz;
+    this.reqSeq.txFreq += 1;
     this.isReqTxFreqUpdate = true;
     if (isForce) {
       this.isReqTxFreqForce = true;
+      this.forceSeq.txFreq = this.reqSeq.txFreq;
     }
   }
 
@@ -127,6 +144,7 @@ export default class TransceiverYaesuState {
       return;
     }
     this.reqRxMode = mode;
+    this.reqSeq.rxMode += 1;
     // 現在のモードも更新しておく
     this.currentRxMode = mode;
     this.isReqRxModeUpdate = true;
@@ -145,9 +163,62 @@ export default class TransceiverYaesuState {
       return;
     }
     this.reqTxMode = mode;
+    this.reqSeq.txMode += 1;
     this.currentTxMode = mode;
     this.isReqTxModeUpdate = true;
     this.lastSentTxFreqHz = 0;
+  }
+
+  /**
+   * 要求の送信を開始する。送信の終了時に、必ずendSendを呼ぶこと
+   * @returns 送信する要求の番号（endSendに渡す）
+   */
+  public beginSend(item: YaesuReqItem): number {
+    if (item === "rxFreq") {
+      this.isRxFreqSending = true;
+    }
+    return this.reqSeq[item];
+  }
+
+  /**
+   * 要求の送信を終了する
+   * 送信に失敗した場合、および送信の完了を待つ間に新しい要求が届いた場合は、要求を残し、次の周期に送信させる。
+   * @param seq beginSendが返した要求の番号
+   * @param isSent 送信できたか
+   */
+  public endSend(item: YaesuReqItem, seq: number, isSent: boolean): void {
+    if (item === "rxFreq") {
+      this.isRxFreqSending = false;
+    }
+    if (!isSent) {
+      return;
+    }
+
+    // 強制設定は、送信の完了を待つ間に届いた要求によるもののみ、残す
+    if (item === "rxFreq" && this.forceSeq.rxFreq <= seq) {
+      this.isReqRxFreqForce = false;
+    } else if (item === "txFreq" && this.forceSeq.txFreq <= seq) {
+      this.isReqTxFreqForce = false;
+    }
+
+    if (this.reqSeq[item] !== seq) {
+      return;
+    }
+
+    switch (item) {
+      case "rxFreq":
+        this.isReqRxFreqUpdate = false;
+        break;
+      case "txFreq":
+        this.isReqTxFreqUpdate = false;
+        break;
+      case "rxMode":
+        this.isReqRxModeUpdate = false;
+        break;
+      case "txMode":
+        this.isReqTxModeUpdate = false;
+        break;
+    }
   }
 
   /**
@@ -163,13 +234,11 @@ export default class TransceiverYaesuState {
   }
 
   /**
-   * Tx周波数を無線機へ送信したことを記録する
+   * Tx周波数を無線機へ送信したことを記録する（要求の解除は、endSendで行う）
    */
   public markTxFreqSent(freqHz: number): void {
     this.lastSentTxFreqHz = freqHz;
     this.txVfoFreqHz = freqHz;
-    this.isReqTxFreqForce = false;
-    this.isReqTxFreqUpdate = false;
   }
 
   /**
@@ -262,6 +331,7 @@ export default class TransceiverYaesuState {
     this.isReqTxModeUpdate = false;
     this.isReqRxFreqForce = false;
     this.isReqTxFreqForce = false;
+    this.isRxFreqSending = false;
     this.lastSentTxFreqHz = 0;
     this.txVfoFreqHz = 0;
     this.isVfoShifted = false;

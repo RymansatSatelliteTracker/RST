@@ -35,7 +35,7 @@ export type YaesuNotify =
  *
  * 設定系のメソッド（set*）の戻り値：
  * - true：設定を送信した、または、設定できない値のため意図的に破棄した（再試行は不要）
- * - false：今回は設定できなかった（送信中などの一時的な理由）。次の周期で再試行する
+ * - false：今回は設定できなかった（送信中、送信の失敗などの一時的な理由）。次の周期で再試行する
  */
 export interface TransceiverYaesuProtocol {
   /** 無線機側の操作を自動通知（AI）で受け取れるか */
@@ -59,7 +59,7 @@ export interface TransceiverYaesuProtocol {
   /** 接続直後の初期化（AI有効化、SPLIT OFFの送信など） */
   init(io: TransceiverYaesuSerialIo): Promise<void>;
 
-  /** 切断前の終了処理（AI無効化など） */
+  /** 切断前の終了処理（切り替えたままのVFOの復帰、AI無効化など） */
   term(io: TransceiverYaesuSerialIo): Promise<void>;
 
   /** 定期読み取りの周期で、自動通知を再有効化する（自動通知に非対応の機種は何もしない） */

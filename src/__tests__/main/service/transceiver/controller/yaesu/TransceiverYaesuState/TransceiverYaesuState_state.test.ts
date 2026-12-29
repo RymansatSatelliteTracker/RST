@@ -205,6 +205,7 @@ describe("TransceiverYaesuState Tx周波数の送信間引き", () => {
     state.setReqTxFreqHz(145900100, true);
     expect(state.shouldSendTxFreq(500)).toBe(true);
 
+    state.endSend("txFreq", state.beginSend("txFreq"), true);
     state.markTxFreqSent(145900100);
     state.setReqTxFreqHz(145900200);
     expect(state.shouldSendTxFreq(500)).toBe(false);
@@ -231,10 +232,11 @@ describe("TransceiverYaesuState Tx周波数の送信間引き", () => {
     expect(state.shouldSendTxFreq(500)).toBe(true);
   });
 
-  it("markTxFreqSentで、送信した値を記録し、更新フラグを下ろすこと", () => {
+  it("markTxFreqSentで、送信した値を記録し、endSendで、更新フラグを下ろすこと", () => {
     const state = new TransceiverYaesuState();
     state.setReqTxFreqHz(145900000);
 
+    state.endSend("txFreq", state.beginSend("txFreq"), true);
     state.markTxFreqSent(145900000);
 
     expect(state.getLastSentTxFreqHz()).toBe(145900000);
@@ -326,5 +328,42 @@ describe("TransceiverYaesuState.resetAll", () => {
     expect(state.currentTxMode).toBe("");
     expect(state.isRxUpdate()).toBe(false);
     expect(state.isTxUpdate()).toBe(false);
+  });
+});
+
+describe("TransceiverYaesuState 要求の送信（beginSend / endSend）", () => {
+  it("送信に失敗した場合は、要求と強制設定を残すこと", () => {
+    const state = new TransceiverYaesuState();
+    state.setReqRxFreqHz(435100000, true);
+
+    state.endSend("rxFreq", state.beginSend("rxFreq"), false);
+
+    expect(state.isReqRxFreqUpdate).toBe(true);
+    expect(state.isReqRxFreqForce).toBe(true);
+  });
+
+  it("送信中に届いた要求は残し、送信済みの要求の強制設定は引き継がないこと", () => {
+    const state = new TransceiverYaesuState();
+    state.setReqRxFreqHz(435100000, true);
+    const seq = state.beginSend("rxFreq");
+    state.setReqRxFreqHz(435200000);
+
+    state.endSend("rxFreq", seq, true);
+
+    expect(state.getReqRxFreqHz()).toBe(435200000);
+    expect(state.isReqRxFreqUpdate).toBe(true);
+    expect(state.isReqRxFreqForce).toBe(false);
+  });
+
+  it("送信中に届いた強制設定は、残すこと", () => {
+    const state = new TransceiverYaesuState();
+    state.setReqRxFreqHz(435100000);
+    const seq = state.beginSend("rxFreq");
+    state.setReqRxFreqHz(435100000, true);
+
+    state.endSend("rxFreq", seq, true);
+
+    expect(state.isReqRxFreqUpdate).toBe(true);
+    expect(state.isReqRxFreqForce).toBe(true);
   });
 });

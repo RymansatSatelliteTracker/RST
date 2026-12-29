@@ -36,19 +36,26 @@ export default class TransceiverYaesuFt991Protocol implements TransceiverYaesuPr
   private readonly cmdMaker = new TransceiverYaesuFt991CmdMaker();
   // この時刻（Date.now()）までに受信した自動通知は、VFOの入れ替えに起因するものとして無視する
   private ignoreNotifyUntilMs = 0;
+  // VFOを入れ替えた後、元に戻せていないか（VFO-AとVFO-Bの内容が逆になっている状態）
+  private isVfoSwapped = false;
 
   /**
    * 接続直後の初期化：自動通知（AI）を有効にし、SPLITをOFFにする
    */
   public async init(io: TransceiverYaesuSerialIo): Promise<void> {
+    this.isVfoSwapped = false;
+    this.ignoreNotifyUntilMs = 0;
     await io.send(this.cmdMaker.makeSetAutoInfo(true));
     await io.send(this.cmdMaker.makeSetSplit(false));
   }
 
   /**
-   * 切断前の終了処理：自動通知（AI）を無効にする
+   * 切断前の終了処理：VFOの入れ替えを元に戻せていない場合は戻し、自動通知（AI）を無効にする
    */
   public async term(io: TransceiverYaesuSerialIo): Promise<void> {
+    if (!(await this.restoreSwappedVfo(io))) {
+      AppMainLogger.warn(`VFOの入れ替えを元に戻せないまま、無線機との接続を終了します。`);
+    }
     await io.send(this.cmdMaker.makeSetAutoInfo(false));
   }
 
@@ -65,6 +72,10 @@ export default class TransceiverYaesuFt991Protocol implements TransceiverYaesuPr
       return true;
     }
 
+    if (!(await this.restoreSwappedVfo(io))) {
+      return false;
+    }
+
     // Rx＝VFO-A、Tx＝VFO-B
     const cmd = band === "RX" ? this.cmdMaker.makeSetFreqA(freqHz) : this.cmdMaker.makeSetFreqB(freqHz);
     return await io.send(cmd);
@@ -79,13 +90,11 @@ export default class TransceiverYaesuFt991Protocol implements TransceiverYaesuPr
 
     const cmd = this.cmdMaker.makeSetMode(code);
     if (band === "RX") {
-      return await io.send(cmd);
+      return (await this.restoreSwappedVfo(io)) && (await io.send(cmd));
     }
 
     // Tx（VFO-B）の運用モードは、VFOを入れ替えて設定する
-    return await this.withSwappedVfo(io, async () => {
-      await io.send(cmd);
-    });
+    return await this.withSwappedVfo(io, async () => await io.send(cmd));
   }
 
   public async setSplit(io: TransceiverYaesuSerialIo, isOn: boolean): Promise<boolean> {
@@ -106,16 +115,19 @@ export default class TransceiverYaesuFt991Protocol implements TransceiverYaesuPr
 
     // Tx（VFO-B）のトーンは、VFOを入れ替えて設定する
     return await this.withSwappedVfo(io, async () => {
-      if (toneCmd) {
-        await io.send(this.cmdMaker.makeSetCtcss(true));
-        await io.send(toneCmd);
-      } else {
-        await io.send(this.cmdMaker.makeSetCtcss(false));
+      if (!toneCmd) {
+        return await io.send(this.cmdMaker.makeSetCtcss(false));
       }
+      return (await io.send(this.cmdMaker.makeSetCtcss(true))) && (await io.send(toneCmd));
     });
   }
 
   public async readRx(io: TransceiverYaesuSerialIo): Promise<YaesuRxStatus | null> {
+    // VFOが入れ替わったままの場合は、Txの値をRxの値として扱わないため、元に戻せるまで読み取らない
+    if (!(await this.restoreSwappedVfo(io))) {
+      return null;
+    }
+
     const res = await io.sendAndRecv(this.cmdMaker.makeGetInfo(), { expectPrefix: "IF", timeoutMs: RECV_TIMEOUT_MS });
     if (!res) {
       return null;
@@ -184,10 +196,67 @@ export default class TransceiverYaesuFt991Protocol implements TransceiverYaesuPr
    * VFOを入れ替えた状態で処理を行い、元に戻す
    * 入れ替え後は、VFO-A＝元のVFO-B（Tx側）となるため、VFO-A側にのみ設定できる項目（運用モード、トーン）をTx側に設定できる。
    * 送信中は、VFOの入れ替えで送信周波数が変わってしまうため、入れ替えない。
-   * @returns 処理を行った場合はtrue、送信中などで処理を行わなかった場合（次周期の再試行が必要）はfalse
+   * 入れ替えに失敗した場合は、VFO-Aを書き換えないよう、処理も、元に戻す操作も行わない。
+   * @param action 処理（成功した場合はtrueを返す）
+   * @returns 処理と、元に戻す操作に成功した場合はtrue、送信中、送信の失敗など（次周期の再試行が必要）の場合はfalse
    */
-  private async withSwappedVfo(io: TransceiverYaesuSerialIo, action: () => Promise<void>): Promise<boolean> {
-    // 送信中は入れ替えない
+  private async withSwappedVfo(io: TransceiverYaesuSerialIo, action: () => Promise<boolean>): Promise<boolean> {
+    if (!(await this.restoreSwappedVfo(io)) || !(await this.canSwapVfo(io))) {
+      return false;
+    }
+
+    // 入れ替え中の自動通知を、無線機側の操作と誤認しないよう、無視する
+    this.ignoreNotifyUntilMs = Number.POSITIVE_INFINITY;
+    if (!(await io.send(this.cmdMaker.makeSwapVfo()))) {
+      AppMainLogger.warn(`VFOの入れ替えに失敗したため、Tx側の設定を行いません。`);
+      this.ignoreNotifyUntilMs = Date.now() + SWAP_NOTIFY_IGNORE_MS;
+      return false;
+    }
+
+    let isDone = false;
+    let isRestored = false;
+    try {
+      await CommonUtil.sleep(SWAP_WAIT_MS);
+      isDone = await action();
+    } finally {
+      // 処理に失敗した場合も、必ずVFOを元に戻す
+      isRestored = await this.swapBackVfo(io);
+    }
+    return isDone && isRestored;
+  }
+
+  /**
+   * VFOの入れ替えを元に戻す
+   * 失敗した場合は、VFO-AがTx側のままのため、元に戻せるまで、自動通知を無視し続ける。
+   * @returns 元に戻せた場合はtrue
+   */
+  private async swapBackVfo(io: TransceiverYaesuSerialIo): Promise<boolean> {
+    this.isVfoSwapped = !(await io.send(this.cmdMaker.makeSwapVfo()));
+    if (this.isVfoSwapped) {
+      AppMainLogger.warn(`VFOの入れ替えを元に戻せませんでした。次の処理の前に再試行します。`);
+      return false;
+    }
+
+    await CommonUtil.sleep(SWAP_WAIT_MS);
+    this.ignoreNotifyUntilMs = Date.now() + SWAP_NOTIFY_IGNORE_MS;
+    return true;
+  }
+
+  /**
+   * VFOの入れ替えを元に戻せていない場合に、戻す（入れ替わっていない場合は何もしない）
+   * @returns 入れ替わっていない状態の場合はtrue
+   */
+  private async restoreSwappedVfo(io: TransceiverYaesuSerialIo): Promise<boolean> {
+    if (!this.isVfoSwapped) {
+      return true;
+    }
+    return (await this.canSwapVfo(io)) && (await this.swapBackVfo(io));
+  }
+
+  /**
+   * VFOを入れ替えてよいか（送信中でないか）を確認する
+   */
+  private async canSwapVfo(io: TransceiverYaesuSerialIo): Promise<boolean> {
     const txRes = await io.sendAndRecv(this.cmdMaker.makeGetTxState(), {
       expectPrefix: "TX",
       timeoutMs: RECV_TIMEOUT_MS,
@@ -201,23 +270,6 @@ export default class TransceiverYaesuFt991Protocol implements TransceiverYaesuPr
       );
       return false;
     }
-
-    // 入れ替え中の自動通知を、無線機側の操作と誤認しないよう、無視する
-    this.ignoreNotifyUntilMs = Number.POSITIVE_INFINITY;
-    try {
-      await io.send(this.cmdMaker.makeSwapVfo());
-      await CommonUtil.sleep(SWAP_WAIT_MS);
-      try {
-        await action();
-      } finally {
-        // 処理に失敗した場合も、必ずVFOを元に戻す
-        await io.send(this.cmdMaker.makeSwapVfo());
-        await CommonUtil.sleep(SWAP_WAIT_MS);
-      }
-    } finally {
-      this.ignoreNotifyUntilMs = Date.now() + SWAP_NOTIFY_IGNORE_MS;
-    }
-
     return true;
   }
 }

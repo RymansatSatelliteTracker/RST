@@ -15,7 +15,9 @@ import type {
   YaesuRxStatus,
 } from "@/main/service/transceiver/controller/yaesu/TransceiverYaesuProtocol.js";
 import TransceiverYaesuSerialIo from "@/main/service/transceiver/controller/yaesu/TransceiverYaesuSerialIo.js";
-import TransceiverYaesuState from "@/main/service/transceiver/controller/yaesu/TransceiverYaesuState.js";
+import TransceiverYaesuState, {
+  type YaesuReqItem,
+} from "@/main/service/transceiver/controller/yaesu/TransceiverYaesuState.js";
 import AppMainLogger from "@/main/util/AppMainLogger.js";
 import I18nUtil4Main from "@/main/util/I18nUtil4Main.js";
 
@@ -50,6 +52,10 @@ export default class TransceiverYaesuController extends TransceiverSerialControl
   private sendAndRecvTimer: NodeJS.Timeout | null = null;
   // 起動時刻（秒）（起動時の応答タイムアウトの判定用）
   private startSec = 0;
+  // 停止中、または停止済みか（停止を始めてから、次に開始するまでtrue）
+  private isStopping = false;
+  // 実行中の停止処理（停止が重ねて呼ばれた場合に、1回にまとめる）
+  private stopPromise: Promise<void> | null = null;
 
   /**
    * @param transceiverConfig 無線機設定
@@ -72,6 +78,25 @@ export default class TransceiverYaesuController extends TransceiverSerialControl
    * デバイスの接続を開始する
    */
   public override async start(): Promise<ApiResponse<void>> {
+    // 停止処理中の場合は、完了を待つ
+    if (this.stopPromise) {
+      await this.stopPromise;
+    }
+    this.isStopping = false;
+
+    try {
+      // ロック取得（開始処理の途中で停止された場合に、停止処理を待たせるため）
+      await this.lock.acquire(-1);
+      return await this.doStart();
+    } finally {
+      this.lock.release();
+    }
+  }
+
+  /**
+   * デバイスの接続を開始する（本体）
+   */
+  private async doStart(): Promise<ApiResponse<void>> {
     this.state.resetAll();
     this.io.reset();
     this.waitTimer.release();
@@ -86,10 +111,18 @@ export default class TransceiverYaesuController extends TransceiverSerialControl
     // 無線機の初期化
     await this.protocol.init(this.io);
 
+    // 開始処理の途中で停止された場合は、定期処理を開始しない（切断は、停止処理で行われる）
+    if (this.isStopping) {
+      return new ApiResponse(true);
+    }
+
     // 現状の周波数、モードを取得し、画面に反映させる
     const rx = await this.protocol.readRx(this.io);
     if (rx) {
       this.applyRx(rx.freqHz, rx.modeText, true);
+    }
+    if (this.isStopping) {
+      return new ApiResponse(true);
     }
 
     // 一定間隔で無線機の周波数、モードの設定／取得を行う
@@ -105,21 +138,43 @@ export default class TransceiverYaesuController extends TransceiverSerialControl
 
   /**
    * デバイスの切断などを行う
+   * 停止が重ねて呼ばれた場合は、実行中の停止処理の完了を待つ。
    */
   public override async stop(): Promise<void> {
+    if (!this.stopPromise) {
+      this.stopPromise = this.doStop().finally(() => {
+        this.stopPromise = null;
+      });
+    }
+    await this.stopPromise;
+  }
+
+  /**
+   * デバイスの切断などを行う（本体）
+   * VFOを切り替えた状態で切断しないよう、実行中の処理の完了を待ってから、切断する。
+   */
+  private async doStop(): Promise<void> {
     AppMainLogger.info(`無線機の接続を停止します。`);
+    this.isStopping = true;
     this.unsetCallback();
 
     // 定期処理を停止
     this.cancelTimer();
 
-    // 無線機の終了処理（自動通知の無効化など）
-    if (this.isReady()) {
-      await this.protocol.term(this.io);
-    }
+    try {
+      // ロック取得（実行中の処理の完了を待つ。待機の上限を超えた場合は、完了を待たずに切断する）
+      await this.lock.acquire(-1);
 
-    this.waitTimer.release();
-    await super.stop();
+      // 無線機の終了処理（VFOの復帰、自動通知の無効化など）
+      if (this.isReady()) {
+        await this.protocol.term(this.io);
+      }
+
+      this.waitTimer.release();
+      await super.stop();
+    } finally {
+      this.lock.release();
+    }
   }
 
   /**
@@ -160,6 +215,10 @@ export default class TransceiverYaesuController extends TransceiverSerialControl
     try {
       // ロック取得
       await this.lock.acquire(-1);
+      if (this.isStopping) {
+        AppMainLogger.debug(`無線機の接続を停止中のため、Auto On処理を行いません。`);
+        return;
+      }
 
       AppMainLogger.debug(
         `無線機Auto On処理を開始します。 Rx：${rxFreqHz}/${rxModeText} Tx：${txFreqHz}/${txModeText}`
@@ -178,7 +237,7 @@ export default class TransceiverYaesuController extends TransceiverSerialControl
       }
 
       // サテライトモードの場合は、Txの周波数、運用モード、トーンも設定する
-      if (this.state.isSatelliteMode) {
+      if (this.state.isSatelliteMode && !this.isStopping) {
         if (txFreqHz) {
           this.state.setReqTxFreqHz(txFreqHz, true);
         }
@@ -207,6 +266,11 @@ export default class TransceiverYaesuController extends TransceiverSerialControl
     try {
       // ロック取得
       await this.lock.acquire(-1);
+      // memo: 停止の前に受け付けたAutoOffは、停止中でも最後まで行う（中断すると、トーンがOnのまま残るため）
+      if (!this.isReady()) {
+        AppMainLogger.debug(`無線機との接続が終了したため、Auto Off処理を行いません。`);
+        return;
+      }
 
       AppMainLogger.debug(`無線機Auto Off処理を開始します。`);
       // トーンOff
@@ -283,18 +347,28 @@ export default class TransceiverYaesuController extends TransceiverSerialControl
     try {
       // ロック取得
       await this.lock.acquire(-1);
+      if (this.isStopping) {
+        AppMainLogger.debug(`無線機の接続を停止中のため、サテライトモードを設定しません。`);
+        return false;
+      }
 
       // サテライトモードの設定を保持する
+      const prevSatelliteMode = this.state.isSatelliteMode;
       this.state.isSatelliteMode = isSatelliteMode;
+
+      // 無線機に設定する
+      if (!(await this.protocol.setSplit(this.io, isSatelliteMode))) {
+        AppMainLogger.warn(`サテライトモードを無線機に設定できませんでした。 ${isSatelliteMode}`);
+        this.state.isSatelliteMode = prevSatelliteMode;
+        return false;
+      }
+      AppMainLogger.debug(`サテライトモード（RST→無線機） ${isSatelliteMode}`);
+
       if (!isSatelliteMode) {
-        // VFOずれの検知は、サテライトモードOnの間のみ行う
+        // VFOずれの検知、トーンの再試行は、サテライトモードOnの間のみ行う
         this.state.isVfoShifted = false;
         this.state.pendingTone = null;
       }
-
-      // 無線機に設定する
-      await this.protocol.setSplit(this.io, isSatelliteMode);
-      AppMainLogger.debug(`サテライトモード（RST→無線機） ${isSatelliteMode}`);
 
       // サテライトモードになった場合は、Txの周波数、運用モードを次の定期処理で必ず送信する
       if (isSatelliteMode) {
@@ -343,6 +417,9 @@ export default class TransceiverYaesuController extends TransceiverSerialControl
     try {
       // ロック取得
       await this.lock.acquire(this.comId);
+      if (this.isStopping) {
+        return;
+      }
 
       await this.sendAndRecvForLoop();
     } finally {
@@ -390,7 +467,10 @@ export default class TransceiverYaesuController extends TransceiverSerialControl
     let isRxSent = false;
     if (!isWaiting) {
       isRxSent = await this.sendRx();
-      await this.sendTx();
+      await this.sendTxAndPendingTone();
+    }
+    if (this.isStopping) {
+      return;
     }
 
     // 無線機側の操作の検知（定期読み取り）
@@ -430,8 +510,20 @@ export default class TransceiverYaesuController extends TransceiverSerialControl
     }
 
     await this.sendRx();
+    await this.sendTxAndPendingTone();
+  }
+
+  /**
+   * （定期処理）Txの要求と、保留しているトーンを、無線機へ送信する
+   * 停止中の場合は、切断を待たせないよう、途中で終了する。
+   */
+  private async sendTxAndPendingTone(): Promise<void> {
+    if (this.isStopping) {
+      return;
+    }
     await this.sendTx();
-    if (this.state.pendingTone) {
+
+    if (this.state.pendingTone && !this.isStopping) {
       await this.setTone(this.state.pendingTone.toneHz, true);
     }
   }
@@ -552,6 +644,22 @@ export default class TransceiverYaesuController extends TransceiverSerialControl
   }
 
   /**
+   * 要求を無線機へ送信し、送信できた場合は、要求を解除する
+   * 送信に失敗した場合、および送信の完了を待つ間に新しい要求が届いた場合は、要求を残し、次の周期に送信する。
+   * @returns 送信できた場合はtrue
+   */
+  private async sendReq(item: YaesuReqItem, send: () => Promise<boolean>): Promise<boolean> {
+    const seq = this.state.beginSend(item);
+    let isSent = false;
+    try {
+      isSent = await send();
+    } finally {
+      this.state.endSend(item, seq, isSent);
+    }
+    return isSent;
+  }
+
+  /**
    * Rxの周波数の要求を、無線機へ送信する
    * @returns 送信した場合はtrue
    */
@@ -559,8 +667,7 @@ export default class TransceiverYaesuController extends TransceiverSerialControl
     if (this.state.isReqRxFreqUpdate) {
       const freqHz = this.state.getReqRxFreqHz();
       AppMainLogger.debug(`${this.comId}：Rx周波数（RST→無線機） ${freqHz}`);
-      if (await this.protocol.setFreq(this.io, "RX", freqHz)) {
-        this.state.cancelReqRxFreq();
+      if (await this.sendReq("rxFreq", () => this.protocol.setFreq(this.io, "RX", freqHz))) {
         // 無線機の分解能に丸めた値を、無線機側の値として保持する（次の読み取りで、変化と誤認しないため）
         const rounded = this.roundFreq(freqHz);
         this.state.setRecvRxFreqHz(rounded);
@@ -579,8 +686,7 @@ export default class TransceiverYaesuController extends TransceiverSerialControl
     if (this.state.isReqRxModeUpdate) {
       const modeText = this.state.getReqRxMode();
       AppMainLogger.debug(`${this.comId}：Rx運用モード（RST→無線機） ${modeText}`);
-      if (await this.protocol.setMode(this.io, "RX", modeText)) {
-        this.state.isReqRxModeUpdate = false;
+      if (await this.sendReq("rxMode", () => this.protocol.setMode(this.io, "RX", modeText))) {
         this.state.markRxSent(null, modeText);
         return true;
       }
@@ -628,7 +734,7 @@ export default class TransceiverYaesuController extends TransceiverSerialControl
         this.state.skipTxFreq();
       } else {
         AppMainLogger.debug(`${this.comId}：Tx周波数（RST→無線機） ${freqHz}`);
-        if (await this.protocol.setFreq(this.io, "TX", freqHz)) {
+        if (await this.sendReq("txFreq", () => this.protocol.setFreq(this.io, "TX", freqHz))) {
           this.state.markTxFreqSent(freqHz);
         }
       }
@@ -643,10 +749,7 @@ export default class TransceiverYaesuController extends TransceiverSerialControl
     if (this.state.isReqTxModeUpdate) {
       const modeText = this.state.getReqTxMode();
       AppMainLogger.debug(`${this.comId}：Tx運用モード（RST→無線機） ${modeText}`);
-      if (await this.protocol.setMode(this.io, "TX", modeText)) {
-        this.state.isReqTxModeUpdate = false;
-        return true;
-      }
+      return await this.sendReq("txMode", () => this.protocol.setMode(this.io, "TX", modeText));
     }
     return false;
   }
@@ -668,12 +771,12 @@ export default class TransceiverYaesuController extends TransceiverSerialControl
 
   /**
    * トーンを無線機に設定する
-   * VFOずれの確認が必要な機種で、設定できなかった場合は、保留し、定期処理で再試行する。
+   * サテライトモードOnで、設定できなかった場合は、保留し、定期処理で再試行する。
    * @param canWrite 無線機へ書き込んでよいか
    */
   private async setTone(toneHz: number | null, canWrite: boolean): Promise<void> {
     const isDone = canWrite && (await this.protocol.setTone(this.io, toneHz));
-    this.state.pendingTone = !isDone && this.isVfoCheckTarget() ? { toneHz } : null;
+    this.state.pendingTone = !isDone && this.state.isSatelliteMode ? { toneHz } : null;
   }
 
   /**

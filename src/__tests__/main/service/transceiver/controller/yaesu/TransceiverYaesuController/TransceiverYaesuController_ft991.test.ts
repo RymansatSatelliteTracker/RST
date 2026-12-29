@@ -446,7 +446,7 @@ describe("TransceiverYaesuController（FT-991）", () => {
       expect(vi.mocked(fireIpcEvent)).not.toHaveBeenCalled();
     });
 
-    it("送信中のため設定できなかったトーンは、定期処理で再試行しないこと（従来どおり）", async () => {
+    it("送信中のため設定できなかったトーンは、受信に戻った後の定期処理で、設定すること", async () => {
       await startSatelliteMode();
       ctx.sim.txState = "2";
       await ctx.run(ctx.controller.autoOff());
@@ -455,7 +455,7 @@ describe("TransceiverYaesuController（FT-991）", () => {
 
       await ctx.cycle();
 
-      expect(ctx.sentAscii()).toEqual([]);
+      expect(ctx.sentAscii()).toEqual(swapOps("CT00;"));
     });
   });
 
