@@ -53,10 +53,12 @@ export default class TransceiverYaesuFt897Protocol implements TransceiverYaesuPr
   }
 
   /**
-   * 切断前の終了処理：FT-897には、自動通知がないため、何もしない
+   * 切断前の終了処理：Rx VFOへ戻せていない場合は、戻す（次の接続時に、表示中のVFOをRx VFOとみなすため）
    */
-  public term(_io: TransceiverYaesuSerialIo): Promise<void> {
-    return Promise.resolve();
+  public async term(io: TransceiverYaesuSerialIo): Promise<void> {
+    if (!(await this.restoreRxVfo(io))) {
+      AppMainLogger.warn(`Rx VFOへ戻せないまま、無線機との接続を終了します。`);
+    }
   }
 
   /**
@@ -73,9 +75,7 @@ export default class TransceiverYaesuFt897Protocol implements TransceiverYaesuPr
     }
 
     const cmd = this.cmdMaker.makeSetFreq(freqHz);
-    return await this.doOnBand(io, band, async () => {
-      await this.sendSet(io, cmd);
-    });
+    return await this.doOnBand(io, band, async () => await this.sendSet(io, cmd));
   }
 
   public async setMode(io: TransceiverYaesuSerialIo, band: YaesuBand, modeText: string): Promise<boolean> {
@@ -86,9 +86,7 @@ export default class TransceiverYaesuFt897Protocol implements TransceiverYaesuPr
     }
 
     const cmd = this.cmdMaker.makeSetMode(code);
-    return await this.doOnBand(io, band, async () => {
-      await this.sendSet(io, cmd);
-    });
+    return await this.doOnBand(io, band, async () => await this.sendSet(io, cmd));
   }
 
   public async setSplit(io: TransceiverYaesuSerialIo, isOn: boolean): Promise<boolean> {
@@ -109,18 +107,18 @@ export default class TransceiverYaesuFt897Protocol implements TransceiverYaesuPr
 
     // トーンは、送信側（Tx VFO）に設定する
     return await this.doOnBand(io, "TX", async () => {
-      if (toneFreqCmd) {
-        await this.sendSet(io, this.cmdMaker.makeSetToneMode(true));
-        await this.sendSet(io, toneFreqCmd);
-      } else {
-        await this.sendSet(io, this.cmdMaker.makeSetToneMode(false));
+      if (!toneFreqCmd) {
+        return await this.sendSet(io, this.cmdMaker.makeSetToneMode(false));
       }
+      return (await this.sendSet(io, this.cmdMaker.makeSetToneMode(true))) && (await this.sendSet(io, toneFreqCmd));
     });
   }
 
   public async readRx(io: TransceiverYaesuSerialIo): Promise<YaesuRxStatus | null> {
-    // Rx VFOが表示されていない場合は、Rx VFOに切り替えてから読み取る
-    await this.ensureVfo(io, "RX");
+    // Rx VFOへ戻せていない場合は、戻してから読み取る（Tx VFOの値を、Rxの値として扱わないため、戻せない場合は読み取らない）
+    if (!(await this.restoreRxVfo(io))) {
+      return null;
+    }
 
     const res = await io.sendAndRecv(this.cmdMaker.makeGetFreqMode(), { expectBytes: 5, timeoutMs: RECV_TIMEOUT_MS });
     if (!res) {
@@ -174,13 +172,17 @@ export default class TransceiverYaesuFt897Protocol implements TransceiverYaesuPr
   /**
    * 指定のバンド（Rx VFO、Tx VFO）に対して、処理を行う
    * Tx VFOに対する処理は、送信中でない場合のみ、VFOを切り替えて行い、処理の後はRx VFOに戻す。
-   * @returns 処理を行った場合はtrue、送信中などで処理を行わなかった場合（次周期の再試行が必要）はfalse
+   * VFOの切り替えに失敗した場合は、もう一方のVFOを書き換えないよう、処理を行わない。
+   * @param action 処理（成功した場合はtrueを返す）
+   * @returns 処理とVFOの復帰に成功した場合はtrue、送信中、送信の失敗など（次周期の再試行が必要）の場合はfalse
    */
-  private async doOnBand(io: TransceiverYaesuSerialIo, band: YaesuBand, action: () => Promise<void>): Promise<boolean> {
+  private async doOnBand(
+    io: TransceiverYaesuSerialIo,
+    band: YaesuBand,
+    action: () => Promise<boolean>
+  ): Promise<boolean> {
     if (band === "RX") {
-      await this.ensureVfo(io, "RX");
-      await action();
-      return true;
+      return (await this.restoreRxVfo(io)) && (await action());
     }
 
     // 送信中は、VFOを切り替えない
@@ -194,28 +196,54 @@ export default class TransceiverYaesuFt897Protocol implements TransceiverYaesuPr
       return false;
     }
 
-    try {
-      await this.ensureVfo(io, "TX");
-      await action();
-    } finally {
-      // 処理に失敗した場合も、必ずRx VFOに戻す
-      await this.ensureVfo(io, "RX");
+    if (!(await this.ensureVfo(io, "TX"))) {
+      return false;
     }
-    return true;
+
+    let isDone = false;
+    let isRestored = false;
+    try {
+      isDone = await action();
+    } finally {
+      // 処理に失敗した場合も、必ずRx VFOに戻す（戻せなかった場合は、次の処理の前に再試行する）
+      isRestored = await this.ensureVfo(io, "RX");
+    }
+    return isDone && isRestored;
+  }
+
+  /**
+   * Rx VFOへ戻せていない場合に、戻す（既にRx VFOを表示している場合は何もしない）
+   * 送信中は、VFOを切り替えると送信周波数が変わってしまうため、戻さない。
+   * @returns Rx VFOを表示している場合はtrue
+   */
+  private async restoreRxVfo(io: TransceiverYaesuSerialIo): Promise<boolean> {
+    if (this.isRxVfoDisplayed) {
+      return true;
+    }
+    if ((await this.isTransmitting(io)) !== false) {
+      AppMainLogger.warn(`無線機が送信中、または送信状態を取得できないため、Rx VFOへの切り替えを見送ります。`);
+      return false;
+    }
+    return await this.ensureVfo(io, "RX");
   }
 
   /**
    * 指定のバンドのVFOを表示する（既に表示している場合は何もしない）
+   * memo: 表示中のVFOを取得するコマンドはないため、応答がない場合は、切り替わったものとして扱う（警告ログを出力する）。
+   * @returns 指定のバンドのVFOを表示している場合はtrue、切り替えの送信に失敗した場合はfalse
    */
-  private async ensureVfo(io: TransceiverYaesuSerialIo, band: YaesuBand): Promise<void> {
+  private async ensureVfo(io: TransceiverYaesuSerialIo, band: YaesuBand): Promise<boolean> {
     const isRxTarget = band === "RX";
     if (this.isRxVfoDisplayed === isRxTarget) {
-      return;
+      return true;
     }
 
-    if (await this.sendSet(io, this.cmdMaker.makeToggleVfo())) {
-      this.isRxVfoDisplayed = isRxTarget;
+    if (!(await io.sendAndWaitAck(this.cmdMaker.makeToggleVfo(), ACK_TIMEOUT_MS, true))) {
+      AppMainLogger.warn(`${isRxTarget ? "Rx" : "Tx"} VFOへの切り替えに失敗しました。`);
+      return false;
     }
+    this.isRxVfoDisplayed = isRxTarget;
+    return true;
   }
 
   /**

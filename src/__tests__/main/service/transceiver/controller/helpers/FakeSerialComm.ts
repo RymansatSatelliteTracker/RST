@@ -13,6 +13,10 @@ export default class FakeSerialComm {
   public static instances: FakeSerialComm[] = [];
   // 送信データに対する応答生成関数
   public static responder: FakeResponder | null = null;
+  // 送信を失敗させるかの判定関数（trueを返したデータは、無線機に届かず、送信エラーとなる）
+  public static failSend: ((sent: Uint8Array) => boolean) | null = null;
+  // 応答を遅延させる時間（ミリ秒）。0の場合は、マイクロタスクで注入する
+  public static replyDelayMs = 0;
   // open() の結果
   public static openResult = true;
 
@@ -38,6 +42,8 @@ export default class FakeSerialComm {
   public static reset() {
     FakeSerialComm.instances = [];
     FakeSerialComm.responder = null;
+    FakeSerialComm.failSend = null;
+    FakeSerialComm.replyDelayMs = 0;
     FakeSerialComm.openResult = true;
   }
 
@@ -83,12 +89,19 @@ export default class FakeSerialComm {
     }
 
     const bytes = new Uint8Array(data);
+    if (FakeSerialComm.failSend?.(bytes)) {
+      return Promise.reject(new Error("シリアルポートへの書き込みに失敗しました。"));
+    }
     this.sent.push(bytes);
 
     // 応答はマイクロタスクで注入する（実機と同様に、送信処理の完了後に受信する）
     const replies = FakeSerialComm.responder ? FakeSerialComm.responder(bytes) : [];
     for (const reply of replies) {
-      void Promise.resolve().then(() => this.emitRecv(reply));
+      if (FakeSerialComm.replyDelayMs) {
+        setTimeout(() => void this.emitRecv(reply), FakeSerialComm.replyDelayMs);
+      } else {
+        void Promise.resolve().then(() => this.emitRecv(reply));
+      }
     }
 
     return Promise.resolve(true);

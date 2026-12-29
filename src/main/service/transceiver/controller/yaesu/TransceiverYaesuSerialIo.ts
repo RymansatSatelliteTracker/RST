@@ -124,12 +124,18 @@ export default class TransceiverYaesuSerialIo {
   /**
    * 設定コマンドを送信し、受領の応答（1バイト）を待つ
    * 応答を受信しないまま次のコマンドを送信すると、遅れて届いた応答を、次のコマンドの応答と誤認するため。
+   * @param isAckImportant 応答がない場合に、警告ログを出力するか（省略時は、デバッグログ）
    * @returns 送信できた場合はtrue（応答がタイムアウトした場合も、送信はできているためtrueを返す）
    */
-  public async sendAndWaitAck(bytes: Uint8Array, timeoutMs: number): Promise<boolean> {
+  public async sendAndWaitAck(bytes: Uint8Array, timeoutMs: number, isAckImportant: boolean = false): Promise<boolean> {
     const { isSent, res } = await this.exchange(bytes, { expectBytes: 1, timeoutMs });
     if (isSent && !res) {
-      AppMainLogger.debug(`設定コマンドの応答がありませんでした。 ${Buffer.from(bytes).toString("hex")}`);
+      const msg = `設定コマンドの応答がありませんでした。 ${Buffer.from(bytes).toString("hex")}`;
+      if (isAckImportant) {
+        AppMainLogger.warn(msg);
+      } else {
+        AppMainLogger.debug(msg);
+      }
     } else if (res && res[0] !== 0x00) {
       // 通常は00が返る。00以外（設定済みの値の再設定時のf0など）は、調査用に記録する
       AppMainLogger.debug(
