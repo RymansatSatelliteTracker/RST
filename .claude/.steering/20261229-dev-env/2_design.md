@@ -90,6 +90,7 @@
 | `e2e`    | `npm run test:e2e`（実行前のビルドを含む） |
 
 - 各ジョブで、`.node-version` の Node.js と、`package.json` に定義した版の npm を導入してから `npm ci` を行う。
+- `actions/setup-node` のキャッシュは無効にする。有効にすると、npm を更新する前に同梱の npm（10系）で `npm config` が実行され、`EBADDEVENGINES` で失敗する（最初のPRの実行で発生）。
 - `e2e` が失敗した場合は、`test-results` を Artifacts に保存する（保存期間：7日）。
 - Mac / Linux での実行は、Windows で安定した後に検討する。Linux の E2E には仮想ディスプレイ（Xvfb）が必要となる。
 - 失敗時にマージを禁止する設定（ブランチ保護）は、GitHub の管理画面での作業となるため、安定後にリポジトリ管理者が判断する。

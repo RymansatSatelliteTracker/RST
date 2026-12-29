@@ -43,7 +43,9 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
-          cache: npm
+          # キャッシュは使わない。有効にすると、下でnpmを更新する前に同梱のnpm（10系）で
+          # npm config が実行され、devEngines の版の検査（EBADDEVENGINES）で失敗する
+          package-manager-cache: false
 
       # npmの版は package.json の devEngines で定義する
       - name: Install npm
