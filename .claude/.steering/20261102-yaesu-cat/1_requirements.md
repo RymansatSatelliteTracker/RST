@@ -4,7 +4,8 @@
 
 無線機の制御について、YaesuのCATに対応する。
 FT991のCAT使用は https://www.yaesu.com/jp/manuals/yaesu_m/FT-991_CAT_OM_J.pdf です。
-（マニュアルはこのフォルダの `FT-991_CAT_OM_J.pdf`、`ft-897d_j.pdf` に保存済み。）
+FT-897のマニュアルは https://www.yaesu.com/jp/manuals/yaesu_m/ft-897d_j.pdf です。
+（本資料の `FT-991_CAT_OM_J.pdf`、`ft-897d_j.pdf` は、上記のマニュアルを指す。著作権に配慮し、リポジトリには含めない。）
 
 ## 現状（コード調査結果）
 
