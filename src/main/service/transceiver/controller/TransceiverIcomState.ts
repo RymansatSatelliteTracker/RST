@@ -2,6 +2,11 @@
 const MAX_RX_READ_RETRY_COUNT = 3;
 
 /**
+ * 無線機への設定要求の種類
+ */
+export type IcomReqItem = "rxFreq" | "txFreq" | "rxMode" | "txMode";
+
+/**
  * RSTとICOM無線機の周波数とモードの値と更新状態を保持するクラス
  */
 export default class TransceiverIcomState {
@@ -29,6 +34,9 @@ export default class TransceiverIcomState {
   public isReqRxModeUpdate = false;
   public isRecvTxFreqUpdate = false;
   public isRecvRxFreqUpdate = false;
+
+  // 要求番号（要求を受け付けるたびに進める。送信の完了を待つ間に、新しい要求が届いたかの判定用）
+  private readonly reqSeq: Record<IcomReqItem, number> = { rxFreq: 0, txFreq: 0, rxMode: 0, txMode: 0 };
 
   // サブバンド（Tx）のトランシーブ受信後、連動して変化したRx周波数を無線機から読み取るまでの間はtrue
   public isRxReadPending = false;
@@ -65,6 +73,7 @@ export default class TransceiverIcomState {
       return;
     }
     this.reqRxFreqHz = freqHz;
+    this.reqSeq.rxFreq += 1;
     this.isReqRxFreqUpdate = true;
   }
 
@@ -78,6 +87,7 @@ export default class TransceiverIcomState {
       return;
     }
     this.reqTxFreqHz = freq;
+    this.reqSeq.txFreq += 1;
     this.isReqTxFreqUpdate = true;
   }
 
@@ -98,6 +108,7 @@ export default class TransceiverIcomState {
     // 設定したいモードを保存する
     this.reqRxMode = mode;
     this.reqRxDataMode = dataMode;
+    this.reqSeq.rxMode += 1;
 
     // 現在のモードも更新しておく
     this.currentRxOpeMode = mode;
@@ -123,12 +134,47 @@ export default class TransceiverIcomState {
     // 設定したいモードを保存する
     this.reqTxMode = mode;
     this.reqTxDataMode = dataMode;
+    this.reqSeq.txMode += 1;
 
     // 現在のモードも更新しておく
     this.currentTxOpeMode = mode;
     this.currentTxDataMode = dataMode;
 
     this.isReqTxModeUpdate = true;
+  }
+
+  /**
+   * 要求の送信を開始する
+   * @returns 送信する要求の番号（endSendに渡す）
+   */
+  public beginSend(item: IcomReqItem): number {
+    return this.reqSeq[item];
+  }
+
+  /**
+   * 要求の送信を終了する
+   * 送信の完了を待つ間に新しい要求が届いた場合は、要求を残し、次の周期に送信させる。
+   * @param seq beginSendが返した要求の番号
+   */
+  public endSend(item: IcomReqItem, seq: number): void {
+    if (this.reqSeq[item] !== seq) {
+      return;
+    }
+
+    switch (item) {
+      case "rxFreq":
+        this.isReqRxFreqUpdate = false;
+        break;
+      case "txFreq":
+        this.isReqTxFreqUpdate = false;
+        break;
+      case "rxMode":
+        this.isReqRxModeUpdate = false;
+        break;
+      case "txMode":
+        this.isReqTxModeUpdate = false;
+        break;
+    }
   }
 
   /**
