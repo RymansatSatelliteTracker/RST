@@ -443,9 +443,12 @@ export default class TransceiverIcomController extends TransceiverSerialControll
 
     // 無線機へ送信するRx周波数の設定
     if (this.state.isReqRxFreqUpdate) {
-      AppMainLogger.debug(`${comId}：Rx周波数（RST→無線機） ${this.state.getReqRxFreqHz()}`);
-      await this.sendFreq(this.state.getReqRxFreqHz());
-      this.state.isReqRxFreqUpdate = false;
+      // memo: 送信の完了を待つ間に新しい要求が届く場合があるため、送信する値を、開始時に控えておく
+      const seq = this.state.beginSend("rxFreq");
+      const freqHz = this.state.getReqRxFreqHz();
+      AppMainLogger.debug(`${comId}：Rx周波数（RST→無線機） ${freqHz}`);
+      await this.sendFreq(freqHz);
+      this.state.endSend("rxFreq", seq);
     } else if (this.state.isRecvRxFreqUpdate) {
       // Rx周波数を無線機から取得
       // memo: RST側から設定した直後は、基本的に同じ値が返ってくるため、周波数の取得は行わない
@@ -483,16 +486,20 @@ export default class TransceiverIcomController extends TransceiverSerialControll
 
     // 無線機へ送信する運用モードの設定
     if (this.state.isReqRxModeUpdate) {
-      AppMainLogger.debug(`${comId}: Rx運用モード（RST→無線機） ${this.state.getReqRxMode()}`);
+      // memo: 送信の完了を待つ間に新しい要求が届く場合があるため、送信する値を、開始時に控えておく
+      const seq = this.state.beginSend("rxMode");
+      const opeMode = this.state.getReqRxMode();
+      const dataMode = this.state.getReqRxDataMode();
+      AppMainLogger.debug(`${comId}: Rx運用モード（RST→無線機） ${opeMode}`);
       // 運用モードを無線機に設定
-      const cmdData = this.cmdMaker.makeSetOpeMode(this.state.getReqRxMode());
+      const cmdData = this.cmdMaker.makeSetOpeMode(opeMode);
       await this.sendAndSyncRecvWithRetry(cmdData, "SET_MODE", MAX_CMD_SEND_RETRY_COUNT);
 
       // データモードを無線機に設定
-      const cmdDataMode = this.cmdMaker.makeSetDataMode(this.state.getReqRxDataMode());
+      const cmdDataMode = this.cmdMaker.makeSetDataMode(dataMode);
       await this.sendAndSyncRecvWithRetry(cmdDataMode, "SET_DATA_MODE", MAX_CMD_SEND_RETRY_COUNT);
 
-      this.state.isReqRxModeUpdate = false;
+      this.state.endSend("rxMode", seq);
     } else {
       // 運用モードを無線機から取得
       // memo: RST側から設定した直後は、基本的に同じ値が返ってくるため、運用モードの取得は行わない
@@ -518,9 +525,12 @@ export default class TransceiverIcomController extends TransceiverSerialControll
 
     // 無線機へ送信するTx周波数の設定
     if (this.state.isReqTxFreqUpdate) {
-      AppMainLogger.debug(`Tx周波数（RST→無線機） ${this.state.getReqTxFreqHz()}`);
-      await this.sendFreq(this.state.getReqTxFreqHz());
-      this.state.isReqTxFreqUpdate = false;
+      // memo: 送信の完了を待つ間に新しい要求が届く場合があるため、送信する値を、開始時に控えておく
+      const seq = this.state.beginSend("txFreq");
+      const freqHz = this.state.getReqTxFreqHz();
+      AppMainLogger.debug(`Tx周波数（RST→無線機） ${freqHz}`);
+      await this.sendFreq(freqHz);
+      this.state.endSend("txFreq", seq);
     } else if (this.state.isRecvTxFreqUpdate) {
       // Tx周波数を無線機から取得
       // memo: RST側から設定した直後は、基本的に同じ値が返ってくるため、周波数の取得は行わない
@@ -532,15 +542,19 @@ export default class TransceiverIcomController extends TransceiverSerialControll
 
     // 無線機へ送信する運用モードの設定
     if (this.state.isReqTxModeUpdate) {
+      // memo: 送信の完了を待つ間に新しい要求が届く場合があるため、送信する値を、開始時に控えておく
+      const seq = this.state.beginSend("txMode");
+      const opeMode = this.state.getReqTxMode();
+      const dataMode = this.state.getReqTxDataMode();
       // 運用モードを無線機に設定
-      const cmdData = this.cmdMaker.makeSetOpeMode(this.state.getReqTxMode());
+      const cmdData = this.cmdMaker.makeSetOpeMode(opeMode);
       await this.sendAndSyncRecvWithRetry(cmdData, "SET_MODE", MAX_CMD_SEND_RETRY_COUNT);
 
       // データモードを無線機に設定
-      const cmdDataMode = this.cmdMaker.makeSetDataMode(this.state.getReqTxDataMode());
+      const cmdDataMode = this.cmdMaker.makeSetDataMode(dataMode);
       await this.sendAndSyncRecvWithRetry(cmdDataMode, "SET_DATA_MODE", MAX_CMD_SEND_RETRY_COUNT);
 
-      this.state.isReqTxModeUpdate = false;
+      this.state.endSend("txMode", seq);
     } else {
       // 運用モードを無線機から取得
       // memo: 運用モードの送信時以外は、運用モードの取得は必ず行う。
