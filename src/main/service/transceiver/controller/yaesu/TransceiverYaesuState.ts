@@ -1,0 +1,296 @@
+import TransceiverUtil from "@/common/util/TransceiverUtil.js";
+
+// RSTが無線機へ設定した値と同一の自動通知（AI）を、無線機側の操作と誤認しないために無視する時間（ミリ秒）
+const ECHO_IGNORE_MS = 500;
+
+/**
+ * RSTとYAESU無線機の周波数とモードの値と更新状態を保持するクラス
+ * （ICOM用の TransceiverIcomState から、YAESUでは不要な概念（メイン/サブ切替、データモード、Rx読み取り待ち）を除いたもの）
+ */
+export default class TransceiverYaesuState {
+  // サテライトモード（SPLIT）
+  public isSatelliteMode = false;
+
+  // 無線機に設定したい周波数、モード
+  private reqRxFreqHz = 0;
+  private reqTxFreqHz = 0;
+  private reqRxMode = "";
+  private reqTxMode = "";
+
+  // 更新フラグ
+  public isReqRxFreqUpdate = false;
+  public isReqTxFreqUpdate = false;
+  public isReqRxModeUpdate = false;
+  public isReqTxModeUpdate = false;
+
+  // 未送信のRx周波数の要求が、強制設定（AutoOnなど）によるものか（無線機側の操作より優先する）
+  public isReqRxFreqForce = false;
+
+  // Tx周波数を、送信間引き（前回送信値との差の判定）によらず、必ず送信するか
+  private isReqTxFreqForce = false;
+  // 無線機へ最後に送信したTx周波数（0は未送信）
+  private lastSentTxFreqHz = 0;
+
+  // Tx VFOへ最後に書き込んだ周波数（0は未書き込み）
+  // memo: lastSentTxFreqHzは、送信間引きの解除のため0に戻ることがあるため、VFOずれの判定用に別に保持する
+  private txVfoFreqHz = 0;
+  // VFOずれ（無線機側でTx VFOに切り替えられた状態）を検知中か
+  public isVfoShifted = false;
+  // 無線機に設定できず、保留しているトーン（toneHz=nullはトーンOff）。保留がない場合はnull
+  public pendingTone: { toneHz: number | null } | null = null;
+
+  // 無線機から取得したRx周波数（0は未取得）
+  private recvRxFreqHz = 0;
+  // 現在の運用モード（RSTが保持しているもの）
+  public currentRxMode = "";
+  public currentTxMode = "";
+
+  // RSTが無線機へ最後に送信したRxの周波数・モードと、その送信時刻（自動通知の除外判定用）
+  private sentRxFreqHz = 0;
+  private sentRxMode = "";
+  private sentRxAt = 0;
+
+  /**
+   * Rxの要求（周波数、モード）があるかを返す
+   */
+  public isRxUpdate(): boolean {
+    return this.isReqRxFreqUpdate || this.isReqRxModeUpdate;
+  }
+
+  /**
+   * Txの要求（周波数、モード）があるかを返す
+   */
+  public isTxUpdate(): boolean {
+    return this.isReqTxFreqUpdate || this.isReqTxModeUpdate;
+  }
+
+  /**
+   * RSTから無線機に設定したいRx周波数をセットする
+   * @param isForce 強制設定（同一周波数でも強制的に無線機へ送信する場合はtrueを指定する）
+   */
+  public setReqRxFreqHz(freqHz: number, isForce: boolean = false): void {
+    // 無線機の現在の値と同じ場合は、送信不要のため、残っている要求も取り下げる
+    // memo: 無線機側の操作をRSTへ通知すると、画面から同じ値の要求が返ってくる。これを未送信の要求として残すと、
+    //       送信の一時停止中に続けて行われた操作を検知できず、停止の解除後に、古い値で上書きしてしまう。
+    if (!isForce && this.recvRxFreqHz === freqHz) {
+      this.reqRxFreqHz = freqHz;
+      this.cancelReqRxFreq();
+      return;
+    }
+    if (!isForce && this.reqRxFreqHz === freqHz) {
+      return;
+    }
+    this.reqRxFreqHz = freqHz;
+    this.isReqRxFreqUpdate = true;
+    if (isForce) {
+      this.isReqRxFreqForce = true;
+    }
+  }
+
+  /**
+   * 未送信のRx周波数の要求を取り下げる（送信した場合、送信不要の場合、無線機側の操作を優先する場合）
+   */
+  public cancelReqRxFreq(): void {
+    this.isReqRxFreqUpdate = false;
+    this.isReqRxFreqForce = false;
+  }
+
+  /**
+   * RSTから無線機に設定したいTx周波数をセットする
+   * @param isForce 強制設定（同一周波数でも、送信間引きによらず強制的に無線機へ送信する場合はtrueを指定する）
+   */
+  public setReqTxFreqHz(freqHz: number, isForce: boolean = false): void {
+    if (!isForce && this.reqTxFreqHz === freqHz) {
+      return;
+    }
+    this.reqTxFreqHz = freqHz;
+    this.isReqTxFreqUpdate = true;
+    if (isForce) {
+      this.isReqTxFreqForce = true;
+    }
+  }
+
+  /**
+   * RSTから無線機に設定したいRx運用モードをセットする
+   * @param isForce 強制設定（同一モードでも強制的に設定する場合はtrueを指定する）
+   */
+  public setReqRxMode(mode: string | null, isForce: boolean = false): void {
+    if (!mode) {
+      return;
+    }
+    if (!isForce && this.reqRxMode === mode) {
+      return;
+    }
+    // 無線機の現在のモードと同じ場合は、送信不要とする（無線機側の操作の通知により、画面から返ってきた要求。周波数と同様）
+    if (!isForce && !this.isReqRxModeUpdate && this.currentRxMode === mode) {
+      this.reqRxMode = mode;
+      return;
+    }
+    this.reqRxMode = mode;
+    // 現在のモードも更新しておく
+    this.currentRxMode = mode;
+    this.isReqRxModeUpdate = true;
+  }
+
+  /**
+   * RSTから無線機に設定したいTx運用モードをセットする
+   * Txのモードが変わった場合は、Tx周波数も必ず送信する（モードによって送信間引きの閾値が異なるため）。
+   * @param isForce 強制設定（同一モードでも強制的に設定する場合はtrueを指定する）
+   */
+  public setReqTxMode(mode: string | null, isForce: boolean = false): void {
+    if (!mode) {
+      return;
+    }
+    if (!isForce && this.reqTxMode === mode) {
+      return;
+    }
+    this.reqTxMode = mode;
+    this.currentTxMode = mode;
+    this.isReqTxModeUpdate = true;
+    this.lastSentTxFreqHz = 0;
+  }
+
+  /**
+   * Tx周波数を、今回、無線機へ送信すべきかを返す
+   * 以下の場合は送信する：強制設定、前回送信値が未設定、前回送信値との差が閾値以上。
+   * @param thresholdHz 送信間引きの閾値（Hz）
+   */
+  public shouldSendTxFreq(thresholdHz: number): boolean {
+    if (this.isReqTxFreqForce || this.lastSentTxFreqHz === 0) {
+      return true;
+    }
+    return Math.abs(this.reqTxFreqHz - this.lastSentTxFreqHz) >= thresholdHz;
+  }
+
+  /**
+   * Tx周波数を無線機へ送信したことを記録する
+   */
+  public markTxFreqSent(freqHz: number): void {
+    this.lastSentTxFreqHz = freqHz;
+    this.txVfoFreqHz = freqHz;
+    this.isReqTxFreqForce = false;
+    this.isReqTxFreqUpdate = false;
+  }
+
+  /**
+   * 最後に送信したTx周波数の記録を消去する（次回のTx周波数を、送信間引きによらず必ず送信させる）
+   */
+  public resetLastSentTxFreqHz(): void {
+    this.lastSentTxFreqHz = 0;
+  }
+
+  /**
+   * Tx周波数の要求を、送信せずに取り下げる（送信間引き、または送信しない値のため）
+   */
+  public skipTxFreq(): void {
+    this.isReqTxFreqUpdate = false;
+  }
+
+  /**
+   * 表示中のVFOから読み取った周波数が、Tx VFOのものとみなせるか（VFOずれの可能性があるか）を返す
+   * Tx VFOへ書き込んだ周波数とバンドが一致し、かつRx VFOの周波数とバンドが異なる場合に、Tx VFOとみなす。
+   * memo: RxとTxのバンドが逆の衛星へ切り替えた直後は、RSTの要求値が先に入れ替わるため、要求値とは比較しない。
+   */
+  public isTxVfoFreq(freqHz: number): boolean {
+    if (!this.txVfoFreqHz || !this.recvRxFreqHz) {
+      return false;
+    }
+    const band = TransceiverUtil.analizeAmateurBandRange(freqHz);
+    return (
+      band === TransceiverUtil.analizeAmateurBandRange(this.txVfoFreqHz) &&
+      band !== TransceiverUtil.analizeAmateurBandRange(this.recvRxFreqHz)
+    );
+  }
+
+  /**
+   * 表示中のVFOから読み取った周波数が、Rx VFOのものとみなせるか（VFOずれから復帰したか）を返す
+   * memo: 「Tx VFOのバンドと異なる」ことでは判定しない。Tx VFOがアマチュアバンドの範囲外（146MHz超など）に変更されると、
+   *       復帰と誤判定し、RxとTxを逆のVFOに書き込んでしまうため。
+   */
+  public isRxVfoFreq(freqHz: number): boolean {
+    return (
+      TransceiverUtil.analizeAmateurBandRange(freqHz) === TransceiverUtil.analizeAmateurBandRange(this.recvRxFreqHz)
+    );
+  }
+
+  /**
+   * 無線機から取得したRx周波数をセットする
+   */
+  public setRecvRxFreqHz(freqHz: number): void {
+    this.recvRxFreqHz = freqHz;
+  }
+
+  /**
+   * RSTが無線機へRxの周波数・モードを送信したことを記録する（自動通知の除外判定用）
+   */
+  public markRxSent(freqHz: number | null, mode: string | null): void {
+    this.sentRxAt = Date.now();
+    if (freqHz !== null) {
+      this.sentRxFreqHz = freqHz;
+    }
+    if (mode !== null) {
+      this.sentRxMode = mode;
+    }
+  }
+
+  /**
+   * 指定のRx周波数が、RSTが直近に送信した値と同一か（自動通知の除外対象か）を返す
+   */
+  public isEchoOfSentRxFreq(freqHz: number): boolean {
+    return Date.now() - this.sentRxAt < ECHO_IGNORE_MS && this.sentRxFreqHz === freqHz;
+  }
+
+  /**
+   * 指定のRx運用モードが、RSTが直近に送信した値と同一か（自動通知の除外対象か）を返す
+   */
+  public isEchoOfSentRxMode(mode: string): boolean {
+    return Date.now() - this.sentRxAt < ECHO_IGNORE_MS && this.sentRxMode === mode;
+  }
+
+  /**
+   * 周波数、モードの更新状態を含む、全ての状態をリセットする
+   */
+  public resetAll(): void {
+    this.isSatelliteMode = false;
+    this.reqRxFreqHz = 0;
+    this.reqTxFreqHz = 0;
+    this.reqRxMode = "";
+    this.reqTxMode = "";
+    this.isReqRxFreqUpdate = false;
+    this.isReqTxFreqUpdate = false;
+    this.isReqRxModeUpdate = false;
+    this.isReqTxModeUpdate = false;
+    this.isReqRxFreqForce = false;
+    this.isReqTxFreqForce = false;
+    this.lastSentTxFreqHz = 0;
+    this.txVfoFreqHz = 0;
+    this.isVfoShifted = false;
+    this.pendingTone = null;
+    this.recvRxFreqHz = 0;
+    this.currentRxMode = "";
+    this.currentTxMode = "";
+    this.sentRxFreqHz = 0;
+    this.sentRxMode = "";
+    this.sentRxAt = 0;
+  }
+
+  // Getter
+  public getRecvRxFreqHz(): number {
+    return this.recvRxFreqHz;
+  }
+  public getReqRxFreqHz(): number {
+    return this.reqRxFreqHz;
+  }
+  public getReqTxFreqHz(): number {
+    return this.reqTxFreqHz;
+  }
+  public getReqRxMode(): string {
+    return this.reqRxMode;
+  }
+  public getReqTxMode(): string {
+    return this.reqTxMode;
+  }
+  public getLastSentTxFreqHz(): number {
+    return this.lastSentTxFreqHz;
+  }
+}
