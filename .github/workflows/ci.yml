@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [develop]
+  push:
+    branches: [develop]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# 同じPR・ブランチに新しいpushがあれば、実行中の古いものを取り消す
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: ${{ matrix.name }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    strategy:
+      # 1つが失敗しても、残りの結果を確認できるようにする
+      fail-fast: false
+      matrix:
+        include:
+          - name: static
+            command: npm run lint && npx vue-tsc --noEmit && npx tsc --noEmit
+          - name: unit
+            command: npm run test
+          - name: e2e
+            command: npm run test:e2e
+    steps:
+      # リポジトリの改行コードのまま取得する（Windowsの既定ではCRLFに変換される）
+      - name: Disable autocrlf
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .node-version
+          cache: npm
+
+      # npmの版は package.json の devEngines で定義する
+      - name: Install npm
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).devEngines.packageManager.version
+          npm install --global "npm@$version"
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run ${{ matrix.name }}
+        run: ${{ matrix.command }}
+
+      # 失敗の原因を調べられるよう、失敗時の画面の状態（error-context.md）を保存する
+      - name: Upload E2E results
+        if: failure() && matrix.name == 'e2e'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-test-results
+          path: test-results
+          retention-days: 7

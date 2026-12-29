@@ -101,8 +101,9 @@ npm run format
 
 ### Nodeバージョン管理
 
-- Node.jsバージョン管理にVoltaを使用（package.jsonで設定）
-- 対象Node.jsバージョン: 22.18.0
+- Node.jsバージョン管理にfnmを使用（構築手順はREADME.mdの「1. 環境構築」を参照）
+- 対象Node.jsバージョン: `.node-version`と`package.json`の`devEngines.runtime`で定義（両方を同じ値にする）
+- 対象npmバージョン: `package.json`の`devEngines.packageManager`で定義
 
 ### VSCodeデバッグ
 

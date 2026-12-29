@@ -163,5 +163,17 @@
   "engines": {
     "node": ">=22.18",
     "npm": ">=11.10"
+  },
+  "devEngines": {
+    "runtime": {
+      "name": "node",
+      "version": "22.24.0",
+      "onFail": "error"
+    },
+    "packageManager": {
+      "name": "npm",
+      "version": "11.19.1",
+      "onFail": "error"
+    }
   }
 }
