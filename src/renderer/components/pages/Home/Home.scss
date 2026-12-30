@@ -2,6 +2,7 @@
 @use "@/renderer/components/styles/global" as *;
 
 $main_left_satellite_height: 60px;
+$main_left_inset: 10px;
 $main_right_width: 260px;
 // ウィンドウを広げた分は、地図や一覧を下に移動せず画面下端の余白に回す
 $main_bottom_space: 20px;
@@ -42,7 +43,7 @@ $main_left_map_height: calc($main_view_height - $header_height - $footer_height 
   display: flex;
   flex-direction: row;
   justify-content: space-between;
-  margin: 10px;
+  margin: $main_left_inset;
 }
 
 // 左側・衛星グループ、衛星名エリア
@@ -85,6 +86,6 @@ $main_left_map_height: calc($main_view_height - $header_height - $footer_height 
 .main_left_aoslist {
   position: absolute;
   top: $main_left_map_height;
-  left: 0px;
+  left: $main_left_inset;
   z-index: 100;
 }
