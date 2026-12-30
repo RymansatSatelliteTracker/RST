@@ -14,7 +14,7 @@ export type WindowBounds = {
 
 // 起動時のデフォルトウィンドウサイズ
 const WINDOW_WIDTH = 1200;
-const WINDOW_HEIGHT = 800;
+const WINDOW_HEIGHT = 820;
 
 // 開発環境の場合は、初期表示でDevToolsを表示するため、横幅を多めにする
 const windowWidth = EnvUtil.isDev() ? WINDOW_WIDTH + 400 : WINDOW_WIDTH;

@@ -3,6 +3,10 @@
 
 $main_left_satellite_height: 60px;
 $main_right_width: 260px;
+// ウィンドウを広げた分は、地図や一覧を下に移動せず画面下端の余白に回す
+$main_bottom_space: 20px;
+$main_view_height: calc(100vh - $main_bottom_space);
+$main_left_map_height: calc($main_view_height - $header_height - $footer_height - $main_left_satellite_height - 20px);
 
 .container {
   position: relative;
@@ -63,26 +67,24 @@ $main_right_width: 260px;
   left: 0px;
   width: calc(100vw - $main_right_width);
   bottom: 100px;
-  height: calc(100vh - $header_height - $footer_height - $main_left_satellite_height - 20px);
+  height: $main_left_map_height;
   z-index: 100;
 }
 
 // 左側・レーダ部
 .main_left_radar {
   position: absolute;
-  top: calc(100vh - 400px);
+  top: calc($main_view_height - 400px);
   left: calc(100vw - $main_right_width - 300px);
   width: 300px;
-  bottom: 100px;
+  bottom: 100px + $main_bottom_space;
   z-index: 100;
 }
 
 // 左側・AOSList
 .main_left_aoslist {
   position: absolute;
-  top: calc(100vh - $header_height - $footer_height - $main_left_satellite_height - 20px);
+  top: $main_left_map_height;
   left: 0px;
-  bottom: 100px;
-  height: 100px;
   z-index: 100;
 }
