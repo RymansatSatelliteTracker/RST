@@ -1,3 +1,5 @@
+import type { BrowserWindow } from "electron";
+import type { JSHandle } from "playwright/test";
 import { expect, test } from "./fixtures";
 
 test.describe("起動", () => {
@@ -21,8 +23,8 @@ test.describe("起動", () => {
 
   test("ウィンドウの縦幅を縮めても画面全体に縦スクロールバーが出ない", async ({ electronApp, page }) => {
     await expect(page.locator(".no-page-vertical-scroll")).toBeVisible();
-    const window = await electronApp.browserWindow(page);
-    await window.evaluate((browserWindow) => {
+    const browserWindowHandle = (await electronApp.browserWindow(page)) as JSHandle<BrowserWindow>;
+    await browserWindowHandle.evaluate((browserWindow) => {
       const [width] = browserWindow.getContentSize();
       browserWindow.setContentSize(width, 250);
     });
