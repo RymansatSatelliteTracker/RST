@@ -36,6 +36,8 @@ export default class AppConfigSatelliteService {
     if (!satellite) return appConfigSatellite;
 
     AppConfigUtil.copyMatchingProperties(appConfigSatellite, satellite);
+    // SPLIT対応前に保存された設定には項目がないため、デフォルト衛星情報の値を引き継がずfalseとする
+    appConfigSatellite.enableSplitMode = satellite.enableSplitMode ?? false;
 
     return appConfigSatellite;
   }

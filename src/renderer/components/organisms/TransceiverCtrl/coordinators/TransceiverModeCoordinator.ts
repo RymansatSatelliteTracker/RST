@@ -2,6 +2,7 @@ import CommonUtil from "@/common/CommonUtil.js";
 import Constant from "@/common/Constant.js";
 import I18nMsgs from "@/common/I18nMsgs.js";
 import type { AppConfigModel } from "@/common/model/AppConfigModel.js";
+import type { SatelliteModeType } from "@/common/types/satelliteSettingTypes.js";
 import type { I18nMsgItem } from "@/common/types/types.js";
 import TransceiverUtil from "@/common/util/TransceiverUtil.js";
 import ApiAppConfig from "@/renderer/api/ApiAppConfig.js";
@@ -199,7 +200,7 @@ export default class TransceiverModeCoordinator {
     const transceiverSetting = this.getActiveSatTransceiverSetting();
 
     // サテライトモードを設定して無線機へ反映する
-    const result = await this.applySatelliteModeAtAutoStart(transceiverSetting.satelliteMode);
+    const result = await this.applySatelliteModeAtAutoStart(this.resolveSatelliteModeAtAutoStart(transceiverSetting));
     if (!result) {
       return false;
     }
@@ -288,22 +289,50 @@ export default class TransceiverModeCoordinator {
   }
 
   /**
+   * Auto開始時のサテライトモードを、衛星設定から決定する
+   */
+  private resolveSatelliteModeAtAutoStart(
+    transceiverSetting: ReturnType<ActiveSatServiceHub["getActiveSatTransceiverSetting"]>
+  ): SatelliteModeType {
+    if (transceiverSetting.satelliteMode) {
+      return Constant.Transceiver.SatelliteMode.SATELLITE;
+    }
+    if (!transceiverSetting.splitMode) {
+      return Constant.Transceiver.SatelliteMode.UNSET;
+    }
+
+    // 上り/下りが同一バンドでない場合は、SPLITにせず通知する
+    // MEMO: 衛星設定の画面では入力エラーになるため、設定ファイルを直接編集した場合などが該当する
+    const uplinkHz = transceiverSetting.uplink?.uplinkHz ?? 0;
+    const downlinkHz = transceiverSetting.downlink?.downlinkHz ?? 0;
+    if (!TransceiverUtil.isSameAmateurBand(uplinkHz, downlinkHz)) {
+      emitter.emit(Constant.GlobalEvent.NOTICE_INFO, I18nUtil.getMsg(I18nMsgs.TRANSCEIVER_SPLIT_BAND_MISMATCH));
+      return Constant.Transceiver.SatelliteMode.UNSET;
+    }
+
+    return Constant.Transceiver.SatelliteMode.SPLIT;
+  }
+
+  /**
    * Auto開始時にサテライトモードを更新し、無線機へ反映する
    */
-  private async applySatelliteModeAtAutoStart(enableSatelliteMode: boolean): Promise<boolean> {
-    // 有効だったらサテライトモードを設定する
-    this.state.satelliteMode.value = enableSatelliteMode
-      ? Constant.Transceiver.SatelliteMode.SATELLITE
-      : Constant.Transceiver.SatelliteMode.UNSET;
+  private async applySatelliteModeAtAutoStart(newMode: SatelliteModeType): Promise<boolean> {
+    this.state.satelliteMode.value = newMode;
 
     // 無線機にサテライトモードを設定する
     // MEMO: satelliteMode.valueの更新時にwatchで isSatelliteMode.value が更新されるが、非同期でAPI呼び出しが行われる。
     //       サテライトモードの変更時に無線機のモード取得が行われるが、
     //       AutoOn時の無線機へのモード設定と同期が取れず、AutoOn時のモード設定が反映されない場合がある為、
     //       ここで明示的、同期的にサテライトモードを設定する。
-    return await ApiTransceiver.setSatelliteMode(
-      this.state.satelliteMode.value === Constant.Transceiver.SatelliteMode.SATELLITE
-    );
+    const result = await ApiTransceiver.setSatelliteMode(newMode);
+
+    // SPLITを設定できなかった場合（非対応機種など）は、画面のモードをOffに戻して通知する
+    if (!result && newMode === Constant.Transceiver.SatelliteMode.SPLIT) {
+      this.state.satelliteMode.value = Constant.Transceiver.SatelliteMode.UNSET;
+      return this.emitNoticeAndFail(Constant.GlobalEvent.NOTICE_ERR, I18nMsgs.TRANSCEIVER_SPLIT_FAILED);
+    }
+
+    return result;
   }
 
   /**

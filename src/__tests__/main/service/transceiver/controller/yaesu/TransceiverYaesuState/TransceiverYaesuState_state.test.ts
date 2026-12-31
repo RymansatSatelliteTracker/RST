@@ -1,3 +1,4 @@
+import Constant from "@/common/Constant.js";
 import TransceiverYaesuState from "@/main/service/transceiver/controller/yaesu/TransceiverYaesuState.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -304,10 +305,25 @@ describe("TransceiverYaesuState RSTが送信した値の自動通知の除外判
   });
 });
 
+describe("TransceiverYaesuState.isSatelliteMode / isTxRxSeparated", () => {
+  it.each([
+    { mode: Constant.Transceiver.SatelliteMode.UNSET, isSatelliteMode: false, isTxRxSeparated: false },
+    { mode: Constant.Transceiver.SatelliteMode.SATELLITE, isSatelliteMode: true, isTxRxSeparated: true },
+    { mode: Constant.Transceiver.SatelliteMode.SPLIT, isSatelliteMode: false, isTxRxSeparated: true },
+  ])("モードが「$mode」の場合の判定", ({ mode, isSatelliteMode, isTxRxSeparated }) => {
+    const state = new TransceiverYaesuState();
+
+    state.satelliteMode = mode;
+
+    expect(state.isSatelliteMode).toBe(isSatelliteMode);
+    expect(state.isTxRxSeparated).toBe(isTxRxSeparated);
+  });
+});
+
 describe("TransceiverYaesuState.resetAll", () => {
   it("全ての値と更新フラグを、初期状態に戻すこと", () => {
     const state = new TransceiverYaesuState();
-    state.isSatelliteMode = true;
+    state.satelliteMode = Constant.Transceiver.SatelliteMode.SATELLITE;
     state.setReqRxFreqHz(435100000);
     state.setReqTxFreqHz(145900000);
     state.setReqRxMode("USB");

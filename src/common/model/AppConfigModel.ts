@@ -98,6 +98,8 @@ export class AppConfigSatellite {
   public beacon = new Beacon();
   // 衛星モード有効フラグ
   public enableSatelliteMode = false;
+  // SPLITモード有効フラグ（衛星モード有効フラグと両方trueの場合は、衛星モードを優先する）
+  public enableSplitMode = false;
   // 衛星モード
   public satelliteMode = Constant.Transceiver.TrackingMode.NORMAL;
   // 固定モード（衛星固定/受信固定/送信固定）

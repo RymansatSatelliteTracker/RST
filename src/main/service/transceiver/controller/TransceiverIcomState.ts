@@ -1,3 +1,6 @@
+import Constant from "@/common/Constant.js";
+import type { SatelliteModeType } from "@/common/types/satelliteSettingTypes.js";
+
 // Rx周波数の読み取りに失敗した場合に再試行する上限回数（超えた場合は保留を解除し、RSTからの要求を再開する）
 const MAX_RX_READ_RETRY_COUNT = 3;
 
@@ -12,8 +15,8 @@ export type IcomReqItem = "rxFreq" | "txFreq" | "rxMode" | "txMode";
 export default class TransceiverIcomState {
   // バンドの状態
   public isMain = true;
-  // サテライトモード
-  public isSatelliteMode = false;
+  // サテライトモード（未設定／SATELLITE／SPLIT）
+  public satelliteMode: SatelliteModeType = Constant.Transceiver.SatelliteMode.UNSET;
 
   // 無線機に設定したい周波数、モード
   private reqRxFreqHz = 0;
@@ -42,12 +45,44 @@ export default class TransceiverIcomState {
   public isRxReadPending = false;
   private rxReadFailCount = 0;
 
+  // （SPLIT）VFO Aを選択していることを確認できているか（falseの場合は、次の処理の前にVFO Aを選択し直す）
+  public isVfoASelected = false;
+  // （SPLIT）無線機のSPLITをOnにできているか（falseの場合は、次の処理の前に設定し直す）
+  public isSplitOn = false;
+  // SPLITモードを終了したが、無線機のSPLITをOffにできていないか（送信中、応答なしなど。定期処理で再試行する）
+  public isSplitOffPending = false;
+  // （SPLIT）無線機にまだ設定していないトーン（toneHz=nullはトーンOff）。ない場合はnull
+  public pendingTone: { toneHz: number | null } | null = null;
+  // （SPLIT）無線機へ最後に送信したTx周波数（0の場合は、送信間引きによらず必ず送信する）
+  private lastSentTxFreqHz = 0;
+
   // 現在の運用モード
   public currentTxOpeMode = "";
   public currentRxOpeMode = "";
   // 現在のデータモード（運用モードとセットで画面側へ送るために状態を保持する必要がある）
   public currentTxDataMode = "";
   public currentRxDataMode = "";
+
+  /**
+   * SATELLITEモードかを返す
+   */
+  public get isSatelliteMode(): boolean {
+    return this.satelliteMode === Constant.Transceiver.SatelliteMode.SATELLITE;
+  }
+
+  /**
+   * SPLITモードかを返す
+   */
+  public get isSplitMode(): boolean {
+    return this.satelliteMode === Constant.Transceiver.SatelliteMode.SPLIT;
+  }
+
+  /**
+   * RxとTxを別々に扱うモード（SATELLITE、またはSPLIT）かを返す
+   */
+  public get isTxRxSeparated(): boolean {
+    return this.satelliteMode !== Constant.Transceiver.SatelliteMode.UNSET;
+  }
 
   /**
    * Rx（メインバンド）の周波数、モードが更新されているかを返す
@@ -89,6 +124,9 @@ export default class TransceiverIcomState {
     this.reqTxFreqHz = freq;
     this.reqSeq.txFreq += 1;
     this.isReqTxFreqUpdate = true;
+    if (isForce) {
+      this.lastSentTxFreqHz = 0;
+    }
   }
 
   /**
@@ -135,6 +173,8 @@ export default class TransceiverIcomState {
     this.reqTxMode = mode;
     this.reqTxDataMode = dataMode;
     this.reqSeq.txMode += 1;
+    // 運用モードによって送信間引きの閾値が異なるため、次のTx周波数は必ず送信させる
+    this.lastSentTxFreqHz = 0;
 
     // 現在のモードも更新しておく
     this.currentTxOpeMode = mode;
@@ -175,6 +215,42 @@ export default class TransceiverIcomState {
         this.isReqTxModeUpdate = false;
         break;
     }
+  }
+
+  /**
+   * Tx周波数を、今回、無線機へ送信すべきかを返す
+   * @param thresholdHz 送信間引きの閾値（Hz）
+   */
+  public shouldSendTxFreq(thresholdHz: number): boolean {
+    return this.lastSentTxFreqHz === 0 || Math.abs(this.reqTxFreqHz - this.lastSentTxFreqHz) >= thresholdHz;
+  }
+
+  /**
+   * Tx周波数を無線機へ送信したことを記録する
+   * 送信の完了を待つ間に新しい要求が届いた場合は、強制設定の可能性があるため記録しない。
+   * @param seq beginSendが返した要求の番号
+   */
+  public markTxFreqSent(freqHz: number, seq: number): void {
+    if (this.reqSeq.txFreq === seq) {
+      this.lastSentTxFreqHz = freqHz;
+    }
+  }
+
+  /**
+   * RSTが無線機へ設定したRx周波数を、無線機側の値として保持する（無線機からの読み取りは予約しない）
+   */
+  public markRxFreqSent(freqHz: number): void {
+    this.recvRxFreqHz = freqHz;
+  }
+
+  /**
+   * Txの周波数、運用モードを、次の定期処理で必ず送信させる（未設定の項目は対象外）
+   */
+  public requestTxResend(): void {
+    if (this.reqTxFreqHz) {
+      this.setReqTxFreqHz(this.reqTxFreqHz, true);
+    }
+    this.setReqTxMode(this.reqTxMode, this.reqTxDataMode, true);
   }
 
   /**

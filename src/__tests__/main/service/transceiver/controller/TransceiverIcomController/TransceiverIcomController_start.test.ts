@@ -30,7 +30,7 @@ describe("TransceiverIcomController.start / stop / isReady", () => {
     expect(ctx.serial().baudRate).toBe(19200);
   });
 
-  it("起動時に初期化コマンドを、VFO-A切替→トランシーブOn→周波数・モードの取得の順で送信すること", async () => {
+  it("起動時に初期化コマンドを、VFO-A切替→トランシーブOn→SPLIT Off→周波数・モードの取得の順で送信すること", async () => {
     ctx = createIcomContext();
     await ctx.controller.start();
 
@@ -39,6 +39,8 @@ describe("TransceiverIcomController.start / stop / isReady", () => {
       "0700",
       // トランシーブOn
       "1a05012701",
+      // SPLIT Off
+      "0f00",
       // 周波数の取得（getFreqFromIcom）
       "03",
       // 周波数・運用モードの取得（getModeFromIcom）

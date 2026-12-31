@@ -1,3 +1,4 @@
+import Constant from "@/common/Constant.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   bcd,
@@ -23,7 +24,7 @@ describe("TransceiverIcomController 送信中に届いた要求", () => {
   beforeEach(async () => {
     ctx = createIcomContext();
     await startAndClear(ctx);
-    await ctx.controller.setSatelliteMode(true);
+    await ctx.controller.setSatelliteMode(Constant.Transceiver.SatelliteMode.SATELLITE);
     await runOneCycle(ctx);
     ctx.serial().clearSent();
   });

@@ -17,6 +17,7 @@ import type {
   DefaultSatelliteType,
   DownlinkType,
   SatelliteIdentiferType,
+  SatelliteModeType,
   UplinkType,
 } from "@/common/types/satelliteSettingTypes.js";
 import type { ApiResponse, LangType } from "@/common/types/types.js";
@@ -299,10 +300,10 @@ const apiHandler = {
 
   /**
    * 無線機関係・サテライトモードを変更する
-   * @param {boolean} isSatelliteMode サテライトモード設定
+   * @param {SatelliteModeType} satelliteMode サテライトモード（未設定／SATELLITE／SPLIT）
    */
-  setSatelliteMode: function (isSatelliteMode: boolean): Promise<boolean> {
-    return ipcRenderer.invoke("setSatelliteMode", isSatelliteMode);
+  setSatelliteMode: function (satelliteMode: SatelliteModeType): Promise<boolean> {
+    return ipcRenderer.invoke("setSatelliteMode", satelliteMode);
   },
 
   /**

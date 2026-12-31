@@ -32,7 +32,7 @@ describe("TransceiverIcomController 無線機起点のデータ受信（トラ�
   async function startSatelliteMode() {
     ctx = createIcomContext();
     await startAndClear(ctx);
-    await ctx.controller.setSatelliteMode(true);
+    await ctx.controller.setSatelliteMode(Constant.Transceiver.SatelliteMode.SATELLITE);
     await runOneCycle(ctx);
     ctx.serial().clearSent();
     ctx.freqCb.mockClear();

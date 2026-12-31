@@ -17,6 +17,10 @@ import type { Ref } from "vue";
 export interface RecvFreqResolverState {
   /** ダウンリンク周波数 */
   rxFrequency: Ref<string>;
+  /** サテライトモード（未設定／SATELLITE／SPLIT） */
+  satelliteMode: Ref<string>;
+  /** Tx周波数補正値 */
+  txFrequencyAdjustment: Ref<string>;
   /** Rx周波数補正値 */
   rxFrequencyAdjustment: Ref<string>;
   /** Tx基準周波数 */
@@ -126,6 +130,12 @@ export default class TransceiverRecvFreqResolver {
       return;
     }
 
+    // SPLIT中は、Rxの基準周波数のみ更新し、Txは連動させない
+    if (this.state.satelliteMode.value === Constant.Transceiver.SatelliteMode.SPLIT) {
+      await this.applySplitRxFromTransceiver(recvRxFreq);
+      return;
+    }
+
     const adjustRxFreq = TransceiverUtil.parseNumber(this.state.rxFrequencyAdjustment.value);
     const { plainRxBaseFreq, plainTxBaseFreq } = this.baseFreqMgr.getPlainBaseFreqs();
     const { newRxBaseFreq, newTxBaseFreq } = await this.dopplerCalc.calcBaseFreqByShiftedRxFreq(
@@ -138,6 +148,30 @@ export default class TransceiverRecvFreqResolver {
     );
 
     this.baseFreqMgr.setPlainBaseFreqs(newRxBaseFreq, newTxBaseFreq);
+
+    this.calcBaseFreqWithAdjust();
+    this.logUpdatedBaseFreq();
+  }
+
+  /**
+   * SPLIT中に無線機から受信したRx周波数から、Rx基準周波数のみを再算出する
+   * MEMO: SPLITの上りと下りは独立した周波数で、送受信周波数の和（Sum）の関係にないため、Txの基準周波数は変えない
+   * @param recvRxFreq 無線機から受信したRx周波数（補正値・ドップラーシフト適用済み）
+   */
+  private async applySplitRxFromTransceiver(recvRxFreq: number): Promise<void> {
+    const newRxBaseFreq = await this.dopplerCalc.calcRxBaseFreqByShiftedRxFreq(
+      recvRxFreq,
+      this.currentDate.value,
+      this.getAutoTrackingIntervalMsec()
+    );
+    if (newRxBaseFreq === null) {
+      return;
+    }
+
+    // 画面のホイール操作によるTxの調整は txBaseFreq にのみ反映されるため、Txは画面の基準周波数から補正値を除いて求める
+    const adjustRxFreq = TransceiverUtil.parseNumber(this.state.rxFrequencyAdjustment.value);
+    const adjustTxFreq = TransceiverUtil.parseNumber(this.state.txFrequencyAdjustment.value);
+    this.baseFreqMgr.setPlainBaseFreqs(newRxBaseFreq - adjustRxFreq, this.state.txBaseFreq.value - adjustTxFreq);
 
     this.calcBaseFreqWithAdjust();
     this.logUpdatedBaseFreq();

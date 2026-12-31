@@ -3,7 +3,7 @@ import type { AntennaPositionModel } from "@/common/model/AntennaPositionModel.j
 import type { AppConfigModel, AppConfigRotator, AppConfigTransceiver } from "@/common/model/AppConfigModel.js";
 import type { AppConfigSatSettingModel } from "@/common/model/AppConfigSatelliteSettingModel.js";
 import type { FrequencyModel } from "@/common/model/FrequencyModel.js";
-import type { DownlinkType, UplinkType } from "@/common/types/satelliteSettingTypes.js";
+import type { DownlinkType, SatelliteModeType, UplinkType } from "@/common/types/satelliteSettingTypes.js";
 import type { ApiResponse, LangType } from "@/common/types/types.js";
 import WebClient from "@/common/WebClient.js";
 import SerialComm from "@/main/common/SerialComm.js";
@@ -300,8 +300,8 @@ export function initializeIpcEvents() {
   /**
    * 無線機関係・サテライトモードを変更する
    */
-  ipcMain.handle("setSatelliteMode", async (_event, isSatelliteMode: boolean) => {
-    return await TransceiverService.getInstance().setSatelliteMode(isSatelliteMode);
+  ipcMain.handle("setSatelliteMode", async (_event, satelliteMode: SatelliteModeType) => {
+    return await TransceiverService.getInstance().setSatelliteMode(satelliteMode);
   });
 
   /**

@@ -1,0 +1,550 @@
+import Constant from "@/common/Constant.js";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  bcd,
+  CIV_IC9100,
+  createIcomContext,
+  disposeIcomContext,
+  runOneCycle,
+  settle,
+  startAndClear,
+  type IcomTestContext,
+} from "../helpers/icomControllerTestUtil.js";
+
+vi.mock("@/main/common/SerialComm.js", async () => ({
+  default: (await import("../helpers/FakeSerialComm.js")).default,
+}));
+vi.mock("@/main/main.js", () => ({ fireIpcEvent: vi.fn(), getMainWindow: vi.fn() }));
+vi.mock("@/main/util/AppMainLogger.js", () => ({
+  default: { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
+}));
+vi.mock("@/main/util/I18nUtil4Main.js", () => ({ default: { getMsg: vi.fn(() => "msg") } }));
+
+const { UNSET, SATELLITE, SPLIT } = Constant.Transceiver.SatelliteMode;
+
+// コマンド（コマンド部の16進数文字列）
+const VFO_A = "0700";
+const VFO_B = "0701";
+const SPLIT_ON = "0f01";
+const SPLIT_OFF = "0f00";
+const TX_STATUS = "1c00";
+
+let ctx: IcomTestContext;
+
+afterEach(async () => {
+  await disposeIcomContext(ctx);
+});
+
+/**
+ * 接続する（この時点では、サテライトモードOff）
+ */
+async function start(model: "IC-9700" | "IC-9100" = "IC-9700") {
+  ctx =
+    model === "IC-9700"
+      ? createIcomContext({ transceiverId: Constant.Transceiver.TransceiverId.ICOM_IC9700 })
+      : createIcomContext({
+          civAddress: CIV_IC9100,
+          transceiverId: Constant.Transceiver.TransceiverId.ICOM_IC9100,
+        });
+  await startAndClear(ctx);
+}
+
+/**
+ * 接続してSPLITにし、最初の定期処理までを済ませて、履歴をクリアする
+ */
+async function startSplit(model: "IC-9700" | "IC-9100" = "IC-9700") {
+  await start(model);
+  expect(await ctx.controller.setSatelliteMode(SPLIT)).toBe(true);
+  await runOneCycle(ctx);
+  clear();
+}
+
+function clear() {
+  ctx.serial().clearSent();
+  ctx.freqCb.mockClear();
+  ctx.modeCb.mockClear();
+  ctx.waitCb.mockClear();
+}
+
+const freqData = () => ctx.freqCb.mock.calls.map(([res]) => res.data);
+const modeData = () => ctx.modeCb.mock.calls.map(([res]) => res.data);
+
+describe("TransceiverIcomController SPLIT：モードの切り替え", () => {
+  it("送信状態の確認→サテライトモードOff→メインバンド→VFO A→SPLIT Onの順に送信すること", async () => {
+    await start();
+
+    expect(await ctx.controller.setSatelliteMode(SPLIT)).toBe(true);
+
+    const bodies = ctx.sentBodies();
+    const order = [TX_STATUS, "165a00", "07d0", VFO_A, SPLIT_ON].map((body) => bodies.indexOf(body));
+    expect(order.every((idx) => idx >= 0)).toBe(true);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    expect(ctx.sim.isSplit).toBe(true);
+    expect(ctx.sim.isVfoA).toBe(true);
+  });
+
+  it("現在のメインバンドの周波数・運用モードを、Rx（ダウンリンク）として通知すること", async () => {
+    await start();
+
+    await ctx.controller.setSatelliteMode(SPLIT);
+    await runOneCycle(ctx);
+
+    expect(freqData()).toEqual([{ downlinkHz: 435000000, downlinkMode: "" }]);
+    expect(modeData()).toEqual([{ downlinkHz: null, downlinkMode: Constant.Transceiver.OpeMode.FM }]);
+  });
+
+  it("SATELLITEからSPLITに切り替えると、サテライトモードがOffになること", async () => {
+    await start();
+    await ctx.controller.setSatelliteMode(SATELLITE);
+
+    expect(await ctx.controller.setSatelliteMode(SPLIT)).toBe(true);
+
+    expect(ctx.sim.isSatelliteMode).toBe(false);
+    expect(ctx.sim.isMain).toBe(true);
+    expect(ctx.sim.isSplit).toBe(true);
+  });
+
+  it("Rxのバンドがメインバンドと異なる場合は、メイン/サブを入れ替えてからSPLITにすること", async () => {
+    await start();
+    await ctx.controller.setFreq({ downlinkHz: 145825000, downlinkMode: "" });
+
+    expect(await ctx.controller.setSatelliteMode(SPLIT)).toBe(true);
+
+    const bodies = ctx.sentBodies();
+    expect(bodies.indexOf("07b0")).toBeGreaterThan(0);
+    expect(bodies.indexOf("07b0")).toBeLessThan(bodies.indexOf(SPLIT_ON));
+    expect(ctx.sim.main.freqHz).toBe(145900000);
+    expect(ctx.sim.isSplit).toBe(true);
+    expect(ctx.sim.isVfoA).toBe(true);
+  });
+
+  it("既に要求されているTxの周波数・運用モードを、次の定期処理で必ず送信すること", async () => {
+    await start();
+    await ctx.controller.setFreq({ uplinkHz: 435300000, uplinkMode: "" });
+    await ctx.controller.setMode({ uplinkHz: null, uplinkMode: "USB" });
+    await ctx.controller.setSatelliteMode(SPLIT);
+
+    await runOneCycle(ctx);
+
+    expect(ctx.sim.mainVfoB).toEqual({ freqHz: 435300000, mode: "01", dataMode: "00" });
+  });
+
+  it.each([
+    ["送信中の", (body: number[]) => (body[0] === 0x1c ? [ctx.sim.frame("1c0001")] : undefined)],
+    ["送信状態を取得できない", (body: number[]) => (body[0] === 0x1c ? [ctx.sim.ng()] : undefined)],
+  ])("%s場合は、無線機の設定を変えずにfalseを返すこと", async (_name, override) => {
+    await start();
+    ctx.sim.override = override;
+
+    const promise = ctx.controller.setSatelliteMode(SPLIT);
+    await vi.advanceTimersByTimeAsync(200);
+
+    expect(await promise).toBe(false);
+    expect(ctx.sentBodies()).toEqual([TX_STATUS]);
+  });
+
+  it("SPLIT OnがNGの場合は、falseを返し、Offの状態に戻すこと", async () => {
+    await start();
+    ctx.sim.override = (body) => (body[0] === 0x0f && body[1] === 0x01 ? [ctx.sim.ng()] : undefined);
+
+    expect(await ctx.controller.setSatelliteMode(SPLIT)).toBe(false);
+
+    expect(ctx.sentBodies()).toContain(SPLIT_OFF);
+    clear();
+    // Offの状態のため、Offの設定はスキップされる
+    expect(await ctx.controller.setSatelliteMode(UNSET)).toBe(true);
+    expect(ctx.sentBodies()).toEqual([]);
+  });
+
+  it("SPLIT Onに応答がない場合は、再送した上でfalseを返すこと", async () => {
+    await start();
+    ctx.sim.override = (body) => (body[0] === 0x0f && body[1] === 0x01 ? [] : undefined);
+
+    const promise = ctx.controller.setSatelliteMode(SPLIT);
+    await vi.advanceTimersByTimeAsync(500);
+
+    expect(await promise).toBe(false);
+    expect(ctx.sentBodies().filter((body) => body === SPLIT_ON)).toHaveLength(3);
+  });
+
+  it("SPLIT Onの応答を待つ間にトランシーブのデータを受信しても、応答と取り違えないこと", async () => {
+    await start();
+    ctx.sim.override = (body) =>
+      body[0] === 0x0f && body[1] === 0x01 ? [ctx.sim.transceiveFreqFrame(435000000), ctx.sim.ok()] : undefined;
+
+    expect(await ctx.controller.setSatelliteMode(SPLIT)).toBe(true);
+  });
+
+  it.each([
+    ["Off", UNSET],
+    ["SATELLITE", SATELLITE],
+  ])("SPLITから%sにすると、VFO Aを選択してSPLIT Offを送信すること", async (_name, mode) => {
+    await startSplit();
+
+    expect(await ctx.controller.setSatelliteMode(mode)).toBe(true);
+
+    const bodies = ctx.sentBodies();
+    expect(bodies.slice(0, 4)).toEqual([TX_STATUS, VFO_A, SPLIT_OFF, mode === SATELLITE ? "165a01" : "165a00"]);
+    expect(ctx.sim.isSplit).toBe(false);
+  });
+
+  it("送信中にSPLITを終了した場合は、受信に戻るまでSPLITをOffにせず、戻った後の定期処理でOffにすること", async () => {
+    await startSplit();
+    ctx.sim.isTransmitting = true;
+
+    await ctx.controller.setSatelliteMode(UNSET);
+    await runOneCycle(ctx);
+    expect(ctx.sentBodies()).not.toContain(SPLIT_OFF);
+    expect(ctx.sim.isSplit).toBe(true);
+
+    ctx.sim.isTransmitting = false;
+    await runOneCycle(ctx);
+    expect(ctx.sim.isSplit).toBe(false);
+  });
+
+  it("SPLITのまま停止すると、SPLIT Offを送信してから切断すること", async () => {
+    await startSplit();
+
+    await ctx.controller.stop();
+
+    expect(ctx.sentBodies()).toEqual([TX_STATUS, VFO_A, SPLIT_OFF]);
+    expect(ctx.sim.isSplit).toBe(false);
+    expect(ctx.controller.isReady()).toBe(false);
+  });
+
+  it("IC-9100でもSPLITにできること", async () => {
+    await start("IC-9100");
+
+    expect(await ctx.controller.setSatelliteMode(SPLIT)).toBe(true);
+
+    expect(ctx.sim.isSplit).toBe(true);
+  });
+});
+
+describe("TransceiverIcomController SPLIT：定期処理", () => {
+  it("IC-9700：Rxは選択中のVFO A、TxはVFOを切り替えずにVFO Bへ設定すること", async () => {
+    await startSplit();
+    await ctx.controller.setFreq({ downlinkHz: 435100000, downlinkMode: "" });
+    await ctx.controller.setFreq({ uplinkHz: 435200000, uplinkMode: "" });
+    await ctx.controller.setMode({ uplinkHz: null, uplinkMode: "FM-D" });
+
+    await runOneCycle(ctx);
+
+    expect(ctx.sentBodies()).toEqual([
+      TX_STATUS,
+      `00${bcd(435100000)}`,
+      "04",
+      "07d2",
+      "1a06",
+      "1a06",
+      `2501${bcd(435200000)}`,
+      "2601050101",
+    ]);
+    expect(ctx.sim.main.freqHz).toBe(435100000);
+    expect(ctx.sim.mainVfoB).toEqual({ freqHz: 435200000, mode: "05", dataMode: "01" });
+    // サブバンドは操作しない
+    expect(ctx.sim.sub.freqHz).toBe(145900000);
+  });
+
+  it("IC-9100：Txは、送信状態を再確認し、VFO Bに切り替えて設定した後、VFO Aに戻すこと", async () => {
+    await startSplit("IC-9100");
+    await ctx.controller.setFreq({ uplinkHz: 435200000, uplinkMode: "" });
+    await ctx.controller.setMode({ uplinkHz: null, uplinkMode: "USB" });
+
+    await runOneCycle(ctx);
+
+    expect(ctx.sentBodies()).toEqual([TX_STATUS, TX_STATUS, VFO_B, `00${bcd(435200000)}`, "0601", "1a060000", VFO_A]);
+    expect(ctx.sim.mainVfoB.freqHz).toBe(435200000);
+    expect(ctx.sim.main.freqHz).toBe(435000000);
+    expect(ctx.sim.isVfoA).toBe(true);
+  });
+
+  it("更新がない周期では、コマンドを送信しないこと", async () => {
+    await startSplit();
+
+    await runOneCycle(ctx);
+    await runOneCycle(ctx);
+
+    expect(ctx.sentBodies()).toEqual([]);
+  });
+
+  it.each(["IC-9700", "IC-9100"] as const)(
+    "%s：送信中は、何も書き込まず、受信に戻った周期に最新の要求を送信すること",
+    async (model) => {
+      await startSplit(model);
+      ctx.sim.isTransmitting = true;
+      await ctx.controller.setFreq({ downlinkHz: 435100000, downlinkMode: "" });
+      await ctx.controller.setFreq({ uplinkHz: 435200000, uplinkMode: "" });
+      await runOneCycle(ctx);
+      await ctx.controller.setFreq({ uplinkHz: 435201000, uplinkMode: "" });
+      await runOneCycle(ctx);
+      expect(ctx.sentBodies()).toEqual([TX_STATUS, TX_STATUS]);
+
+      ctx.sim.isTransmitting = false;
+      await runOneCycle(ctx);
+
+      expect(ctx.sim.main.freqHz).toBe(435100000);
+      expect(ctx.sim.mainVfoB.freqHz).toBe(435201000);
+    }
+  );
+
+  it("送信状態を取得できない周期は、何も書き込まないこと", async () => {
+    await startSplit();
+    ctx.sim.override = (body) => (body[0] === 0x1c ? [] : undefined);
+    await ctx.controller.setFreq({ downlinkHz: 435100000, downlinkMode: "" });
+
+    await runOneCycle(ctx);
+    await vi.advanceTimersByTimeAsync(200);
+
+    expect(ctx.sentBodies()).toEqual([TX_STATUS]);
+  });
+
+  it("IC-9100：Rxの処理中に送信が始まった場合は、VFO Bに切り替えないこと", async () => {
+    await startSplit("IC-9100");
+    let count = 0;
+    ctx.sim.override = (body) => {
+      if (body[0] !== 0x1c) return undefined;
+      count += 1;
+      return [ctx.sim.frame(count === 1 ? "1c0000" : "1c0001")];
+    };
+    await ctx.controller.setFreq({ uplinkHz: 435200000, uplinkMode: "" });
+
+    await runOneCycle(ctx);
+
+    expect(ctx.sentBodies()).toEqual([TX_STATUS, TX_STATUS]);
+  });
+
+  it("IC-9100：VFO Aに戻せなかった場合は、次の周期に、他の処理より先にVFO Aを選択し直すこと", async () => {
+    await startSplit("IC-9100");
+    await ctx.controller.setFreq({ uplinkHz: 435200000, uplinkMode: "" });
+    ctx.sim.override = (body) => (body[0] === 0x07 && body[1] === 0x00 ? [ctx.sim.ng()] : undefined);
+    await runOneCycle(ctx);
+    expect(ctx.sim.isVfoA).toBe(false);
+
+    // 戻せるまでは、Rxの周波数をVFO Bに書き込まない
+    clear();
+    await ctx.controller.setFreq({ downlinkHz: 435100000, downlinkMode: "" });
+    await runOneCycle(ctx);
+    expect(ctx.sentBodies()).toEqual([TX_STATUS, VFO_A]);
+    expect(ctx.sim.mainVfoB.freqHz).toBe(435200000);
+
+    clear();
+    ctx.sim.override = null;
+    await runOneCycle(ctx);
+    expect(ctx.sentBodies().slice(0, 3)).toEqual([TX_STATUS, VFO_A, `00${bcd(435100000)}`]);
+    expect(ctx.sim.main.freqHz).toBe(435100000);
+    expect(ctx.sim.mainVfoB.freqHz).toBe(435200000);
+  });
+
+  it("IC-9100：Txの変化が閾値（FMは500Hz、SSBは50Hz）未満の場合は、送信しないこと", async () => {
+    await startSplit("IC-9100");
+    await ctx.controller.setMode({ uplinkHz: null, uplinkMode: "FM" });
+    await ctx.controller.setFreq({ uplinkHz: 435200000, uplinkMode: "" });
+    await runOneCycle(ctx);
+
+    await ctx.controller.setFreq({ uplinkHz: 435200499, uplinkMode: "" });
+    await runOneCycle(ctx);
+    expect(ctx.sim.mainVfoB.freqHz).toBe(435200000);
+    await ctx.controller.setFreq({ uplinkHz: 435200500, uplinkMode: "" });
+    await runOneCycle(ctx);
+    expect(ctx.sim.mainVfoB.freqHz).toBe(435200500);
+
+    // 運用モードを変更した場合は、変化が小さくても送信する
+    await ctx.controller.setMode({ uplinkHz: null, uplinkMode: "USB" });
+    await ctx.controller.setFreq({ uplinkHz: 435200510, uplinkMode: "" });
+    await runOneCycle(ctx);
+    expect(ctx.sim.mainVfoB.freqHz).toBe(435200510);
+
+    await ctx.controller.setFreq({ uplinkHz: 435200559, uplinkMode: "" });
+    await runOneCycle(ctx);
+    expect(ctx.sim.mainVfoB.freqHz).toBe(435200510);
+    await ctx.controller.setFreq({ uplinkHz: 435200560, uplinkMode: "" });
+    await runOneCycle(ctx);
+    expect(ctx.sim.mainVfoB.freqHz).toBe(435200560);
+  });
+
+  it("IC-9700：Txの小さな変化も送信すること（間引かない）", async () => {
+    await startSplit();
+    await ctx.controller.setFreq({ uplinkHz: 435200000, uplinkMode: "" });
+    await runOneCycle(ctx);
+    await ctx.controller.setFreq({ uplinkHz: 435200001, uplinkMode: "" });
+    await runOneCycle(ctx);
+
+    expect(ctx.sim.mainVfoB.freqHz).toBe(435200001);
+  });
+
+  it("IC-9700：Txの設定がNGの場合は、要求を残し、次の周期に再試行すること", async () => {
+    await startSplit();
+    await ctx.controller.setFreq({ uplinkHz: 435200000, uplinkMode: "" });
+    ctx.sim.override = (body) => (body[0] === 0x25 ? [ctx.sim.ng()] : undefined);
+    await runOneCycle(ctx);
+    ctx.sim.override = null;
+
+    await runOneCycle(ctx);
+
+    expect(ctx.sim.mainVfoB.freqHz).toBe(435200000);
+  });
+
+  it("Rxが別のバンドに変わった場合は、メイン/サブを入れ替え、VFO A・SPLIT・Txを設定し直すこと", async () => {
+    await startSplit();
+    await ctx.controller.setFreq({ uplinkHz: 435200000, uplinkMode: "" });
+    await runOneCycle(ctx);
+    clear();
+
+    await ctx.controller.setFreq({ downlinkHz: 145825000, downlinkMode: "" });
+    await ctx.controller.setFreq({ uplinkHz: 145990000, uplinkMode: "" });
+    await runOneCycle(ctx);
+    await runOneCycle(ctx);
+
+    expect(ctx.sentBodies().filter((body) => body === "07b0")).toHaveLength(1);
+    expect(ctx.sim.main.freqHz).toBe(145825000);
+    expect(ctx.sim.mainVfoB.freqHz).toBe(145990000);
+    expect(ctx.sim.isSplit).toBe(true);
+    expect(ctx.sim.isVfoA).toBe(true);
+  });
+
+  it("メイン/サブのどちらにもRxのバンドがない場合も、入れ替えを繰り返さないこと", async () => {
+    await start();
+    ctx.sim.sub.freqHz = 1295000000;
+    await ctx.controller.setSatelliteMode(SPLIT);
+    await ctx.controller.setFreq({ downlinkHz: 145825000, downlinkMode: "" });
+    await runOneCycle(ctx);
+    clear();
+
+    await ctx.controller.setFreq({ downlinkHz: 145825100, downlinkMode: "" });
+    await runOneCycle(ctx);
+
+    expect(ctx.sentBodies()).not.toContain("07b0");
+    expect(ctx.sim.main.freqHz).toBe(145825100);
+  });
+});
+
+describe("TransceiverIcomController SPLIT：無線機側の操作", () => {
+  it("トランシーブで受信した周波数・運用モードは、Rx（ダウンリンク）として通知すること", async () => {
+    await startSplit();
+
+    await ctx.serial().emitRecv(ctx.sim.transceiveFreqFrame(435150000));
+    await ctx.serial().emitRecv(ctx.sim.transceiveModeFrame("01"));
+    await settle();
+
+    expect(freqData()).toEqual([{ downlinkHz: 435150000, downlinkMode: "" }]);
+    expect(modeData()).toEqual([{ downlinkHz: null, downlinkMode: Constant.Transceiver.OpeMode.USB }]);
+  });
+
+  it("送信中に受信した周波数・運用モードは、Txのもののため、通知も送信の一時停止もしないこと", async () => {
+    await startSplit();
+    ctx.sim.isTransmitting = true;
+
+    await ctx.serial().emitRecv(ctx.sim.transceiveFreqFrame(435500000));
+    await ctx.serial().emitRecv(ctx.sim.transceiveModeFrame("01"));
+    await settle();
+
+    expect(ctx.freqCb).not.toHaveBeenCalled();
+    expect(ctx.modeCb).not.toHaveBeenCalled();
+    expect(ctx.waitCb).not.toHaveBeenCalled();
+  });
+
+  it("送信状態を確認できない場合は通知せず、次の周期でRxを読み取り直すこと", async () => {
+    await startSplit();
+    ctx.sim.main.freqHz = 435150000;
+    ctx.sim.override = (body) => (body[0] === 0x1c ? [] : undefined);
+    void ctx.serial().emitRecv(ctx.sim.transceiveFreqFrame(435150000));
+    await vi.advanceTimersByTimeAsync(200);
+    expect(ctx.freqCb).not.toHaveBeenCalled();
+    ctx.sim.override = null;
+
+    await runOneCycle(ctx);
+
+    expect(freqData()).toEqual([{ downlinkHz: 435150000, downlinkMode: "" }]);
+  });
+
+  it("サブバンドの操作は、Rx/Txのいずれにも反映しないこと", async () => {
+    await startSplit();
+    ctx.sim.isMain = false;
+
+    await ctx.serial().emitRecv(ctx.sim.transceiveFreqFrame(145950000));
+    await settle();
+
+    expect(ctx.freqCb).not.toHaveBeenCalled();
+  });
+});
+
+describe("TransceiverIcomController SPLIT：Auto On / Auto Off", () => {
+  it.each(["IC-9700", "IC-9100"] as const)(
+    "%s：VFO AにRx、VFO BにTxの周波数・運用モードとトーンを設定し、VFO Aに戻すこと",
+    async (model) => {
+      await startSplit(model);
+
+      await ctx.controller.initAutoOn(435200000, 435100000, "FM", "USB-D", 88.5);
+
+      expect(ctx.sim.main).toEqual({ freqHz: 435100000, mode: "01", dataMode: "01" });
+      expect(ctx.sim.mainVfoB).toEqual({ freqHz: 435200000, mode: "05", dataMode: "00" });
+      expect(ctx.sim.toneA).toBe("0");
+      expect(ctx.sim.toneB).toBe("000885");
+      expect(ctx.sim.isVfoA).toBe(true);
+      expect(ctx.sentBodies()).not.toContain("07d1");
+      // 設定済みのため、次の周期では送信しない
+      clear();
+      await runOneCycle(ctx);
+      expect(ctx.sentBodies()).toEqual([]);
+    }
+  );
+
+  it("TxがFM系以外の場合は、トーンをOffにすること", async () => {
+    await startSplit();
+    ctx.sim.toneB = "1";
+
+    await ctx.controller.initAutoOn(435200000, 435100000, "USB", "USB", 88.5);
+
+    expect(ctx.sim.toneB).toBe("0");
+  });
+
+  it("送信中は何も書き込まず、受信に戻った後の定期処理で、周波数・運用モード・トーンを設定すること", async () => {
+    await startSplit();
+    ctx.sim.isTransmitting = true;
+
+    await ctx.controller.initAutoOn(435200000, 435100000, "FM", "USB", 67);
+    expect(ctx.sentBodies()).toEqual([TX_STATUS]);
+
+    ctx.sim.isTransmitting = false;
+    await runOneCycle(ctx);
+    expect(ctx.sim.main).toEqual({ freqHz: 435100000, mode: "01", dataMode: "00" });
+    expect(ctx.sim.mainVfoB).toEqual({ freqHz: 435200000, mode: "05", dataMode: "00" });
+    expect(ctx.sim.toneB).toBe("000670");
+  });
+
+  it("設定できないトーン周波数の場合は、定期処理を止めずに破棄し、VFO Aに戻すこと", async () => {
+    await startSplit();
+
+    await ctx.controller.initAutoOn(435200000, 435100000, "FM", "FM", 1000);
+
+    expect(ctx.sim.isVfoA).toBe(true);
+    clear();
+    await runOneCycle(ctx);
+    expect(ctx.sentBodies()).toEqual([]);
+  });
+
+  it("autoOff：サブバンドではなく、VFO BのトーンをOffにすること", async () => {
+    await startSplit();
+    await ctx.controller.initAutoOn(435200000, 435100000, "FM", "FM", 67);
+    clear();
+
+    await ctx.controller.autoOff();
+
+    expect(ctx.sentBodies()).toEqual([TX_STATUS, TX_STATUS, VFO_B, "164200", VFO_A]);
+    expect(ctx.sim.toneB).toBe("0");
+  });
+
+  it("autoOff：送信中の場合は、受信に戻った後の定期処理で、トーンをOffにすること", async () => {
+    await startSplit();
+    await ctx.controller.initAutoOn(435200000, 435100000, "FM", "FM", 67);
+    ctx.sim.isTransmitting = true;
+
+    await ctx.controller.autoOff();
+    expect(ctx.sim.toneB).toBe("000670");
+
+    ctx.sim.isTransmitting = false;
+    await runOneCycle(ctx);
+    expect(ctx.sim.toneB).toBe("0");
+  });
+});

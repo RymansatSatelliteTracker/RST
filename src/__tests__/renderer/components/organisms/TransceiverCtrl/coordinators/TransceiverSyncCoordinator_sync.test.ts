@@ -12,6 +12,24 @@ const createState = (): SyncCoordinatorState => ({
 });
 
 describe("TransceiverSyncCoordinator", () => {
+  it.each([Constant.Transceiver.SatelliteMode.SATELLITE, Constant.Transceiver.SatelliteMode.SPLIT])(
+    "%sの場合、周波数・運用モードを同期しないこと",
+    (mode) => {
+      const state = createState();
+      const coordinator = new TransceiverSyncCoordinator(state);
+
+      coordinator.syncRxFrequency(mode, "0145.900.000");
+      coordinator.syncTxFrequency(mode, "0145.900.000");
+      coordinator.syncRxOpeMode(mode, Constant.Transceiver.OpeMode.USB);
+      coordinator.syncTxOpeMode(mode, Constant.Transceiver.OpeMode.USB);
+
+      expect(state.txFrequency.value).toBe("2430.000.000");
+      expect(state.rxFrequency.value).toBe("0480.000.000");
+      expect(state.txOpeMode.value).toBe(Constant.Transceiver.OpeMode.FM);
+      expect(state.rxOpeMode.value).toBe(Constant.Transceiver.OpeMode.AM);
+    }
+  );
+
   it("syncRxFrequencyはサテライトモードOFF時にRx周波数を同期すること", () => {
     const state = createState();
     const coordinator = new TransceiverSyncCoordinator(state);

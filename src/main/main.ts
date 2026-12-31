@@ -12,6 +12,7 @@ import RotatorService from "@/main/service/RotatorService.js";
 import SerialTrialService from "@/main/service/SerialTrialService.js";
 import StartupService from "@/main/service/StartupService.js";
 import TransceiverService from "@/main/service/TransceiverSerivice.js";
+import AppCloseGuard from "@/main/util/AppCloseGuard.js";
 import AppMainLogger from "@/main/util/AppMainLogger.js";
 import AppWindowUtil from "@/main/util/AppWindowUtil.js";
 import AppZoomUtil from "@/main/util/AppZoomUtil.js";
@@ -23,6 +24,8 @@ AppMainLogger.init();
 
 // メインウィンドウ
 let mainWindow: BrowserWindow;
+// アプリの終了が要求されたか（ウィンドウを閉じる操作との区別用）
+let isQuitRequested = false;
 
 void (async () => {
   // 既に起動中のインスタンスがある場合は終了する
@@ -91,6 +94,11 @@ void (async () => {
     fireIpcEvent("onNoticeMessage", new MessageModel(Constant.GlobalEvent.NOTICE_ERR, errorText));
   }
 })();
+
+// アプリの終了が要求された場合（メニューの終了、Cmd + Q など）
+app.on("before-quit", () => {
+  isQuitRequested = true;
+});
 
 // Quit when all windows are closed, except on macOS. There, it's common
 // for applications and their menu bar to stay active until the user quits
@@ -184,10 +192,16 @@ function createWindow() {
   }
 
   // アプリ終了時
-  mainWindow.on("close", () => {
-    // アプリ終了処理
-    void onAppClose();
+  // memo: 無線機へのコマンド送信が途中で打ち切られないよう、終了処理の完了を待ってから閉じる
+  const closeGuard = new AppCloseGuard(onAppClose, () => {
+    // closeイベントを取り消すと、アプリの終了要求も取り消されるため、終了要求の場合は改めて終了する
+    if (isQuitRequested) {
+      app.quit();
+    } else if (!mainWindow.isDestroyed()) {
+      mainWindow.close();
+    }
   });
+  mainWindow.on("close", (event) => closeGuard.handleClose(event));
 
   return mainWindow;
 }
@@ -202,9 +216,8 @@ async function onAppClose() {
   // 無線機周波数を保存
   fireIpcEvent("onSaveTransceiverFrequency");
 
-  // 無線機のサテライトモードをOFFにする
-  await TransceiverService.getInstance().setSatelliteMode(false);
-  // Todo: 無線機のスプリットモードをOFFにする
+  // 無線機のサテライトモード、SPLITをOFFにする
+  await TransceiverService.getInstance().setSatelliteMode(Constant.Transceiver.SatelliteMode.UNSET);
   // 無線機のシリアルポートをクローズ
   await TransceiverService.getInstance().stop();
 

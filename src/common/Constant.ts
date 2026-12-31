@@ -215,6 +215,12 @@ export default class Constant {
      * memo: 機種IDはメーカー内でのみ一意（ICOMとYAESUで値が重複する）ため、必ずメーカーIDと組み合わせて判定すること
      */
     public static readonly TransceiverId = class {
+      // ICOM IC-9100
+      static readonly ICOM_IC9100 = "1";
+      // ICOM IC-9700
+      static readonly ICOM_IC9700 = "2";
+      // ICOM ID-52
+      static readonly ICOM_ID52 = "3";
       // ICOM IC-910
       static readonly ICOM_IC910 = "4";
       // YAESU FT-991 / FT-991A

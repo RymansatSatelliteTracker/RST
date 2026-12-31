@@ -1,6 +1,6 @@
 import Constant from "@/common/Constant.js";
 import type { AppConfigSatellite } from "@/common/model/AppConfigModel.js";
-import type { DefaultSatelliteType } from "@/common/types/satelliteSettingTypes.js";
+import type { DefaultSatelliteType, SatelliteModeType } from "@/common/types/satelliteSettingTypes.js";
 import type SatelliteInfoEditorDialogForm from "@/renderer/components/molecules/SatelliteInfoEditorDialog/SatelliteInfoEditorDialogForm.js";
 /**
  * 衛星情報編集画面関係のフック
@@ -16,6 +16,29 @@ export default function useSatelliteInfoEditorDialog() {
     return mode === Constant.Transceiver.TrackingMode.REVERSE
       ? Constant.Transceiver.TrackingMode.REVERSE
       : Constant.Transceiver.TrackingMode.NORMAL;
+  }
+
+  /**
+   * 保存項目の有効フラグを、画面のサテライトモード（Off／SATELLITE／SPLIT）に変換する
+   * 両方trueの場合はSATELLITE、未定義はfalseとして扱う
+   * @param srcObj 保存項目
+   * @returns 画面のサテライトモード
+   */
+  function toSatelliteModeType(srcObj: AppConfigSatellite | DefaultSatelliteType): SatelliteModeType {
+    if (srcObj.enableSatelliteMode) {
+      return Constant.Transceiver.SatelliteMode.SATELLITE;
+    }
+    return srcObj.enableSplitMode ? Constant.Transceiver.SatelliteMode.SPLIT : Constant.Transceiver.SatelliteMode.UNSET;
+  }
+
+  /**
+   * 画面のサテライトモード（Off／SATELLITE／SPLIT）を、保存項目の有効フラグに設定する
+   * @param target 保存項目
+   * @param mode 画面のサテライトモード
+   */
+  function applySatelliteModeType(target: AppConfigSatellite | DefaultSatelliteType, mode: SatelliteModeType) {
+    target.enableSatelliteMode = mode === Constant.Transceiver.SatelliteMode.SATELLITE;
+    target.enableSplitMode = mode === Constant.Transceiver.SatelliteMode.SPLIT;
   }
 
   /**
@@ -61,7 +84,7 @@ export default function useSatelliteInfoEditorDialog() {
     targetForm.beaconHz = srcObj.beacon.beaconHz;
     targetForm.beaconMode = srcObj.beacon.beaconMode;
     targetForm.toneHz = srcObj.toneHz;
-    targetForm.enableSatelliteMode = srcObj.enableSatelliteMode;
+    targetForm.satelliteModeType = toSatelliteModeType(srcObj);
     targetForm.satelliteMode = normalizeSatelliteModeForUi(srcObj.satelliteMode);
     targetForm.dopplerShiftMode = normalizeDopplerShiftModeForUi(srcObj.dopplerShiftMode);
     targetForm.outline = srcObj.outline;
@@ -115,7 +138,7 @@ export default function useSatelliteInfoEditorDialog() {
     targetAppConfig.downlink3.downlinkMode = srcForm.downlink3Mode;
     targetAppConfig.beacon.beaconHz = srcForm.beaconHz ? srcForm.beaconHz : null;
     targetAppConfig.beacon.beaconMode = srcForm.beaconMode;
-    targetAppConfig.enableSatelliteMode = srcForm.enableSatelliteMode;
+    applySatelliteModeType(targetAppConfig, srcForm.satelliteModeType);
     targetAppConfig.satelliteMode = srcForm.satelliteMode;
     targetAppConfig.dopplerShiftMode = srcForm.dopplerShiftMode;
     targetAppConfig.toneHz = srcForm.toneHz ? srcForm.toneHz : null;
@@ -148,7 +171,7 @@ export default function useSatelliteInfoEditorDialog() {
     targetDefSat.downlink3.downlinkMode = srcForm.downlink3Mode;
     targetDefSat.beacon.beaconHz = srcForm.beaconHz ? srcForm.beaconHz : null;
     targetDefSat.beacon.beaconMode = srcForm.beaconMode;
-    targetDefSat.enableSatelliteMode = srcForm.enableSatelliteMode;
+    applySatelliteModeType(targetDefSat, srcForm.satelliteModeType);
     targetDefSat.satelliteMode = srcForm.satelliteMode;
     targetDefSat.dopplerShiftMode = srcForm.dopplerShiftMode;
     targetDefSat.toneHz = srcForm.toneHz ? srcForm.toneHz : null;

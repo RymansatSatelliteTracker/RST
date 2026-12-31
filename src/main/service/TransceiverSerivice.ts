@@ -1,7 +1,7 @@
 import CommonUtil from "@/common/CommonUtil.js";
 import I18nMsgs from "@/common/I18nMsgs.js";
 import type { AppConfigTransceiver } from "@/common/model/AppConfigModel.js";
-import type { DownlinkType, UplinkType } from "@/common/types/satelliteSettingTypes.js";
+import type { DownlinkType, SatelliteModeType, UplinkType } from "@/common/types/satelliteSettingTypes.js";
 import { ApiResponse } from "@/common/types/types.js";
 import { getMainWindow } from "@/main/main.js";
 import type TransceiverControllerBase from "@/main/service/transceiver/controller/TransceiverControllerBase.js";
@@ -212,14 +212,14 @@ export default class TransceiverService {
 
   /**
    * サテライトモードを変更する
-   * @param {boolean} isSatelliteMode サテライトモード設定
+   * @param {SatelliteModeType} satelliteMode サテライトモード（未設定／SATELLITE／SPLIT）
    */
-  public async setSatelliteMode(isSatelliteMode: boolean): Promise<boolean> {
+  public async setSatelliteMode(satelliteMode: SatelliteModeType): Promise<boolean> {
     if (!this.isReady()) {
       return false;
     }
 
-    return await this.controller!.setSatelliteMode(isSatelliteMode);
+    return await this.controller!.setSatelliteMode(satelliteMode);
   }
 
   /**

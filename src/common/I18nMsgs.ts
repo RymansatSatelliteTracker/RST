@@ -54,6 +54,14 @@ export default class I18nMsgs {
     en: "When Satellite Mode is enabled, uplink and downlink settings are required.",
     ja: "サテライトモードが有効の場合、アップリンクとダウンリンクの設定は必須です",
   };
+  public static readonly CHK_ERR_SPLIT_REQUIRE_UPDOWN: I18nMsgItem = {
+    en: "When SPLIT is selected, uplink and downlink settings are required.",
+    ja: "SPLITを選択した場合、アップリンクとダウンリンクの設定は必須です",
+  };
+  public static readonly CHK_ERR_SPLIT_REQUIRE_SAME_BAND: I18nMsgItem = {
+    en: "When SPLIT is selected, the uplink and downlink must be in the same amateur band.",
+    ja: "SPLITを選択した場合、アップリンクとダウンリンクは同じアマチュアバンドで設定してください",
+  };
 
   public static readonly CHK_ERR_DUPLICATE_MOVE: I18nMsgItem = {
     en: "Duplicate data cannot be moved",
@@ -235,6 +243,14 @@ export default class I18nMsgs {
     en: "The radio VFO was restored. Frequency control has resumed.",
     ja: "無線機のVFOが元に戻ったため、周波数の設定を再開しました",
   };
+  public static readonly TRANSCEIVER_SPLIT_FAILED: I18nMsgItem = {
+    en: "Failed to set the radio to SPLIT. Please check that the radio supports SPLIT and its status.",
+    ja: "無線機をSPLITに設定できませんでした。SPLITに対応した機種か、無線機の状態を確認してください",
+  };
+  public static readonly TRANSCEIVER_SPLIT_BAND_MISMATCH: I18nMsgItem = {
+    en: "SPLIT is not available because Rx and Tx are not in the same amateur band.",
+    ja: "RxとTxが同じアマチュアバンドではないため、SPLITは使用できません",
+  };
   public static readonly SERIAL_CONNECTION_FAILED: I18nMsgItem = {
     en: "Serial connection failed",
     ja: "シリアル接続に失敗しました",
@@ -402,6 +418,9 @@ export default class I18nMsgs {
   public static readonly G31_CHECKSUM: I18nMsgItem = { en: "Checksum", ja: "チェックサム" };
   public static readonly G31_EPHEMERIS_TYPE: I18nMsgItem = { en: "Ephemeris Type", ja: "エフェメリスタイプ" };
   public static readonly G31_SATELLITE_MODE: I18nMsgItem = { en: "Satellite Mode", ja: "サテライトモード" };
+  public static readonly G31_SATELLITE_MODE_OFF: I18nMsgItem = { en: "Off", ja: "Off" };
+  public static readonly G31_SATELLITE_MODE_SATELLITE: I18nMsgItem = { en: "SATELLITE", ja: "SATELLITE" };
+  public static readonly G31_SATELLITE_MODE_SPLIT: I18nMsgItem = { en: "SPLIT", ja: "SPLIT" };
   public static readonly G31_DOPPLER_SHIFT_MODE: I18nMsgItem = { en: "Fixed Mode", ja: "固定モード" };
   // 画面項目系／衛星設定画面 その他設定
   public static readonly G33_MIN_ELEVATION: I18nMsgItem = { en: "Min. Elevation", ja: "最小仰角" };

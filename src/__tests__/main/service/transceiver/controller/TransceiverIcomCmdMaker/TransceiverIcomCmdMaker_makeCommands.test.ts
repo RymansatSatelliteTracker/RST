@@ -118,6 +118,38 @@ describe("TransceiverIcomCmdMaker.makeSetFreq", () => {
   });
 });
 
+describe("TransceiverIcomCmdMaker SPLITのコマンド", () => {
+  const maker = new TransceiverIcomCmdMaker(CIV, Constant.Transceiver.TransceiverId.ICOM_IC9700);
+
+  it("makeSwitchVfoB：VFO-Bへの切り替えコマンド（07 01）を返すこと", () => {
+    expect(Array.from(maker.makeSwitchVfoB())).toEqual(cmd(0x07, 0x01));
+  });
+
+  it("makeSetSplit：SPLIT On/Offのコマンド（0F xx）を返すこと", () => {
+    expect(Array.from(maker.makeSetSplit(true))).toEqual(cmd(0x0f, 0x01));
+    expect(Array.from(maker.makeSetSplit(false))).toEqual(cmd(0x0f, 0x00));
+  });
+
+  it("makeSetUnselectedVfoFreq：非選択VFOの周波数の設定コマンド（25 01 + BCD5バイト）を返すこと", () => {
+    expect(Array.from(maker.makeSetUnselectedVfoFreq(145990123))).toEqual(
+      cmd(0x25, 0x01, 0x23, 0x01, 0x99, 0x45, 0x01)
+    );
+  });
+
+  it("makeSetUnselectedVfoMode：非選択VFOの運用モードの設定コマンド（26 01 + モード、データ、フィルター）を返すこと", () => {
+    expect(Array.from(maker.makeSetUnselectedVfoMode("05", CivCommand.DataMode.ON))).toEqual(
+      cmd(0x26, 0x01, 0x05, 0x01, 0x01)
+    );
+    expect(Array.from(maker.makeSetUnselectedVfoMode("17", CivCommand.DataMode.OFF))).toEqual(
+      cmd(0x26, 0x01, 0x17, 0x00, 0x01)
+    );
+  });
+
+  it("makeGetTxStatus：送信状態の取得コマンド（1C 00）を返すこと", () => {
+    expect(Array.from(maker.makeGetTxStatus())).toEqual(cmd(0x1c, 0x00));
+  });
+});
+
 describe("TransceiverIcomCmdMaker サテライトモードのコマンド（機種による違い）", () => {
   it("IC-910以外：サテライトモード設定は16 5A xx、取得は16 5Aを返すこと", () => {
     const maker = new TransceiverIcomCmdMaker(CIV, "DMY-IC-9700");

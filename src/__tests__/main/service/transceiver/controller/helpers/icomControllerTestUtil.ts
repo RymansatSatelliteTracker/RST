@@ -18,6 +18,8 @@ import IcomRadioSimulator from "./IcomRadioSimulator.js";
 
 // IC-9700のCI-Vアドレス
 export const CIV_IC9700 = 0xa2;
+// IC-9100のCI-Vアドレス
+export const CIV_IC9100 = 0x7c;
 // IC-910のCI-Vアドレス
 export const CIV_IC910 = 0x60;
 
@@ -51,6 +53,7 @@ export function createIcomContext(
 
   const civAddress = opts.civAddress ?? CIV_IC9700;
   const sim = new IcomRadioSimulator(civAddress);
+  sim.canWriteUnselectedVfo = civAddress === CIV_IC9700;
   FakeSerialComm.responder = sim.respond;
 
   const config = new AppConfigTransceiver();
@@ -119,7 +122,10 @@ export async function settle(): Promise<void> {
  *       保留中の処理を残すと後続のテストが待たされる。必ず消化してから終了する。
  */
 export async function disposeIcomContext(ctx: IcomTestContext): Promise<void> {
-  await ctx.controller.stop();
+  // 無応答の再現中は、停止処理も応答のタイムアウトを待つため、タイマーを進めながら完了を待つ
+  const stopPromise = ctx.controller.stop();
+  await vi.advanceTimersByTimeAsync(3000);
+  await stopPromise;
   await vi.runOnlyPendingTimersAsync();
   await vi.advanceTimersByTimeAsync(5000);
   vi.useRealTimers();

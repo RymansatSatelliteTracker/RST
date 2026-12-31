@@ -1,3 +1,4 @@
+import Constant from "@/common/Constant.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createIcomContext,
@@ -92,7 +93,7 @@ describe("TransceiverIcomController 受信処理（onRecv / dispatchRecvData）"
     // サテライトモードの設定にNGを返す
     ctx.sim.override = (body) => (body[0] === 0x16 && body[1] === 0x5a ? [ctx.sim.ng()] : undefined);
 
-    const res = await ctx.controller.setSatelliteMode(true);
+    const res = await ctx.controller.setSatelliteMode(Constant.Transceiver.SatelliteMode.SATELLITE);
 
     // 応答待ちはタイムアウトせず、後続の取得処理が行われる
     expect(res).toBe(true);

@@ -32,7 +32,7 @@ describe("TransceiverIcomController Rx読み取り待ち（サブバンド（Tx�
   async function startAndOperateSub() {
     ctx = createIcomContext();
     await startAndClear(ctx);
-    await ctx.controller.setSatelliteMode(true);
+    await ctx.controller.setSatelliteMode(Constant.Transceiver.SatelliteMode.SATELLITE);
     await runOneCycle(ctx);
 
     ctx.sim.isMain = false;

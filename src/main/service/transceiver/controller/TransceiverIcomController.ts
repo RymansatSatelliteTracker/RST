@@ -2,11 +2,16 @@ import CommonUtil from "@/common/CommonUtil.js";
 import Constant from "@/common/Constant.js";
 import { synchronized } from "@/common/decorator/synchronized.js";
 import { AppConfigTransceiver } from "@/common/model/AppConfigModel.js";
-import { DownlinkType, UplinkType } from "@/common/types/satelliteSettingTypes.js";
+import { DownlinkType, SatelliteModeType, UplinkType } from "@/common/types/satelliteSettingTypes.js";
 import { ApiResponse } from "@/common/types/types.js";
 import TransceiverUtil from "@/common/util/TransceiverUtil.js";
 import TransceiverIcomCmdMaker, { CivCommand } from "@/main/service/transceiver/controller/TransceiverIcomCmdMaker.js";
 import TransceiverIcomRecvParser from "@/main/service/transceiver/controller/TransceiverIcomRecvParser.js";
+import {
+  getIcomSplitSpec,
+  getIcomSplitTxThresholdHz,
+  type IcomSplitSpec,
+} from "@/main/service/transceiver/controller/TransceiverIcomSplitSpec.js";
 import TransceiverIcomState from "@/main/service/transceiver/controller/TransceiverIcomState.js";
 import TransceiverLock from "@/main/service/transceiver/controller/TransceiverLock.js";
 import TransceiverWaitTimer from "@/main/service/transceiver/controller/TransceiverWaitTimer.js";
@@ -26,13 +31,26 @@ type CommandType =
   | "GET_MODE"
   | "GET_DATA_MODE"
   | "GET_BAND"
+  | "GET_TX_STATUS"
   | "SET_FREQ"
   | "SET_MODE"
   | "SET_DATA_MODE"
   | "SWITCH"
-  | "SET_TONE";
+  | "SET_TONE"
+  // OK/NGの応答だけを待つ設定（SPLIT用）。待機中に受信したトランシーブのデータを、応答と取り違えないようにする
+  | "SET_ACK";
 // 送受信制御用・無線機から応答があるコマンド種別
-const responsiveCmds = ["GET_FREQ", "GET_MODE", "GET_DATA_MODE", "GET_BAND", "SET_MODE", "SET_DATA_MODE", "SWITCH"];
+const responsiveCmds = [
+  "GET_FREQ",
+  "GET_MODE",
+  "GET_DATA_MODE",
+  "GET_BAND",
+  "GET_TX_STATUS",
+  "SET_MODE",
+  "SET_DATA_MODE",
+  "SWITCH",
+  "SET_ACK",
+];
 
 // 受信コールバックの制御用
 type RecvCallBackType = {
@@ -59,6 +77,9 @@ export default class TransceiverIcomController extends TransceiverSerialControll
   // コマンド生成
   private cmdMaker: TransceiverIcomCmdMaker;
 
+  // SPLITの機種ごとの仕様（SPLITに対応していない機種の場合はnull）
+  private readonly splitSpec: IcomSplitSpec | null;
+
   // 無線機から受信したデータ
   private recvBuffer = "";
 
@@ -81,6 +102,7 @@ export default class TransceiverIcomController extends TransceiverSerialControll
     this.state.resetAll();
     this.civAddress = parseInt(transceiverConfig.civAddress.toLowerCase(), 16);
     this.cmdMaker = new TransceiverIcomCmdMaker(this.civAddress, transceiverConfig.transceiverId);
+    this.splitSpec = getIcomSplitSpec(transceiverConfig.transceiverId);
   }
 
   /**
@@ -133,6 +155,17 @@ export default class TransceiverIcomController extends TransceiverSerialControll
           // ロック取得
           await this.lock.acquire(comId);
 
+          // SPLITモードの場合は、メインバンドのVFO A/Bのみを使用する
+          if (this.state.isSplitMode) {
+            await this.sendAndRecvForSplit(comId);
+            return;
+          }
+
+          // 前回のSPLITモードの終了時に、無線機のSPLITをOffにできていない場合は、先にOffにする
+          if (!this.state.isSatelliteMode && !(await this.retrySplitOff())) {
+            return;
+          }
+
           // サテライトモードの場合のみ、サブの処理を一瞬だけ実行
           if (this.state.isSatelliteMode) {
             await this.sendAndRecvForLoop(comId, false);
@@ -156,10 +189,15 @@ export default class TransceiverIcomController extends TransceiverSerialControll
    */
   public override async stop(): Promise<void> {
     AppMainLogger.info(`無線機の接続を停止します。`);
-    this.unsetCallback();
 
     // 定期コマンド送信を停止
     this.cancelTimer();
+
+    // 無線機をSPLITのまま残さない
+    // memo: 応答の受信にコールバックの設定が必要なため、コールバックの解除より先に行う
+    await this.sendSplitOffOnStop();
+
+    this.unsetCallback();
     await super.stop();
 
     // 周波数データ(トランシーブ)受信時のタイマーを停止
@@ -211,6 +249,12 @@ export default class TransceiverIcomController extends TransceiverSerialControll
     toneHz: number | null
   ): Promise<void> {
     AppMainLogger.debug(`無線機Auto On処理を開始します。 Rx：${rxFreqHz}/${rxModeText} Tx：${txFreqHz}/${txModeText}`);
+
+    if (this.state.isSplitMode) {
+      await this.initAutoOnForSplit(txFreqHz, rxFreqHz, txModeText, rxModeText, toneHz);
+      AppMainLogger.debug(`無線機AutoをOnにしました。`);
+      return;
+    }
 
     // RST側の周波数を保存する（バンド入れ替え判定で必要）
     this.state.setReqRxFreqHz(rxFreqHz);
@@ -297,6 +341,13 @@ export default class TransceiverIcomController extends TransceiverSerialControll
   private async autoOffExec(): Promise<void> {
     AppMainLogger.debug(`無線機Auto Off処理を開始します。`);
 
+    // SPLITモードの場合は、トーンを設定したVFO BのトーンをOffにする
+    if (this.state.isSplitMode) {
+      await this.autoOffForSplit();
+      AppMainLogger.debug(`無線機AutoをOffにしました。`);
+      return;
+    }
+
     // サブ・トーンOff
     // memo: サテライトモードOffの状態でもサブバンド側のTONEがOnのママになる場合があるため、サブ側のTONEもOffにする
     await this.switchSubBand();
@@ -320,8 +371,15 @@ export default class TransceiverIcomController extends TransceiverSerialControll
     // トランシーブOn
     await this.sendAndSyncRecv(this.cmdMaker.makeSetTranceive(0x01), "SWITCH");
 
+    // SPLIT Off（前回の異常終了などで、無線機がSPLITのままになっている場合のため）
+    if (this.splitSpec) {
+      const res = await this.sendAndSyncRecv(this.cmdMaker.makeSetSplit(false), "SET_ACK");
+      // 送信中などで受け付けられなかった場合は、定期処理で再試行する
+      this.state.isSplitOffPending = res.substring(8, 10) === "fa";
+    }
+
     // サテライトモードOff
-    await this.setSatelliteMode(false);
+    await this.setSatelliteMode(Constant.Transceiver.SatelliteMode.UNSET);
 
     // 現状の周波数、モードを取得し、画面に反映させる
     await this.getFreqFromIcom();
@@ -439,7 +497,10 @@ export default class TransceiverIcomController extends TransceiverSerialControll
     const isMainSwitched = await this.switchMainBand();
 
     // メインバンドの周波数を元に、必要であればメインとサブの周波数帯の入れ替えを行う
-    await this.switchBandIfNeed();
+    // memo: SPLITモードの場合は、入れ替えの後にVFOとSPLITの再設定が必要なため、sendAndRecvForSplitで行う
+    if (!this.state.isSplitMode) {
+      await this.switchBandIfNeed();
+    }
 
     // 無線機へ送信するRx周波数の設定
     if (this.state.isReqRxFreqUpdate) {
@@ -449,6 +510,10 @@ export default class TransceiverIcomController extends TransceiverSerialControll
       AppMainLogger.debug(`${comId}：Rx周波数（RST→無線機） ${freqHz}`);
       await this.sendFreq(freqHz);
       this.state.endSend("rxFreq", seq);
+      if (this.state.isSplitMode) {
+        // 次回以降のバンド入れ替えの判定で、設定前の古い周波数を使用しないようにする
+        this.state.markRxFreqSent(freqHz);
+      }
     } else if (this.state.isRecvRxFreqUpdate) {
       // Rx周波数を無線機から取得
       // memo: RST側から設定した直後は、基本的に同じ値が返ってくるため、周波数の取得は行わない
@@ -477,6 +542,9 @@ export default class TransceiverIcomController extends TransceiverSerialControll
             ? `Rx周波数の読み取りに失敗し続けたため、読み取り待ちを解除します。`
             : `Rx周波数の読み取りに失敗したため、次の周期で再試行します。`
         );
+      } else if (!isRxReceived && this.state.isSplitMode) {
+        // SPLITモードでは、Rxと確認できない値は画面に反映していないため、次の周期で再試行する
+        AppMainLogger.warn(`Rx周波数の読み取りに失敗したため、次の周期で再試行します。`);
       } else {
         this.state.isRecvRxFreqUpdate = false;
         // 有効なRx応答を処理できたため、読み取り待ちを解除する
@@ -660,8 +728,8 @@ export default class TransceiverIcomController extends TransceiverSerialControll
    * memo: サブバンドTx側は参照しないので注意。
    */
   private async switchBandIfNeed(): Promise<boolean> {
-    // サテライトモードでない場合は入れ替え不要
-    if (!this.state.isSatelliteMode) {
+    // サテライトモード、SPLITモードでない場合は入れ替え不要
+    if (!this.state.isTxRxSeparated) {
       return false;
     }
 
@@ -709,9 +777,9 @@ export default class TransceiverIcomController extends TransceiverSerialControll
 
   /**
    * サテライトモードを設定するコマンドを送信する
-   * @param {boolean} isSatelliteMode サテライトモード設定
+   * @param {SatelliteModeType} satelliteMode サテライトモード（未設定／SATELLITE／SPLIT）
    */
-  public override async setSatelliteMode(isSatelliteMode: boolean): Promise<boolean> {
+  public override async setSatelliteMode(satelliteMode: SatelliteModeType): Promise<boolean> {
     // シリアル未接続の場合は処理終了
     if (!this.serial?.isOpen()) {
       AppMainLogger.warn("シリアル未接続のため、処理を終了します。");
@@ -721,18 +789,41 @@ export default class TransceiverIcomController extends TransceiverSerialControll
       return false;
     }
 
+    try {
+      // ロック取得（複数のコマンドを続けて送信するため、定期処理と重ならないようにする）
+      await this.lock.acquire(-1);
+      return await this.setSatelliteModeExec(satelliteMode);
+    } finally {
+      this.lock.release();
+    }
+  }
+
+  /**
+   * サテライトモードを設定するコマンドを送信する（実行部）
+   */
+  private async setSatelliteModeExec(satelliteMode: SatelliteModeType): Promise<boolean> {
     // 同じ値が既に設定されている場合はスキップ
-    if (this.state.isSatelliteMode === isSatelliteMode) {
+    if (this.state.satelliteMode === satelliteMode) {
       return true;
     }
+
+    if (satelliteMode === Constant.Transceiver.SatelliteMode.SPLIT) {
+      return await this.enterSplitMode();
+    }
+
+    // SPLITモードから切り替える場合は、先に無線機のSPLITをOffにする
+    if (this.state.isSplitMode) {
+      await this.sendSplitOff();
+    }
+
     // サテライトモードの設定を保持する
-    this.state.isSatelliteMode = isSatelliteMode;
+    this.state.satelliteMode = satelliteMode;
     this.state.endRxReadPending();
 
     // データ送信
-    const cmdData = this.cmdMaker.makeSetSatelliteMode(isSatelliteMode);
+    const cmdData = this.cmdMaker.makeSetSatelliteMode(this.state.isSatelliteMode);
     await this.sendAndSyncRecv(cmdData, "SET_MODE");
-    AppMainLogger.debug(`サテライトモード（RST→無線機） ${isSatelliteMode}`);
+    AppMainLogger.debug(`サテライトモード（RST→無線機） ${this.state.isSatelliteMode}`);
 
     // サテライトモードの周波数、モードを取得する
     await this.getFreqFromIcom();
@@ -802,6 +893,11 @@ export default class TransceiverIcomController extends TransceiverSerialControll
 
             // 待ち受けがGET系だが、他のデータが飛んできた場合は無視
             if (targetCmdType.startsWith("GET") && recvCmdType !== targetCmdType) {
+              return;
+            }
+
+            // 待ち受けがOK/NGのみの場合、他のデータが飛んできたら無視
+            if (targetCmdType === "SET_ACK" && recvCmdType !== "SET_OK" && recvCmdType !== "SET_NG") {
               return;
             }
 
@@ -960,6 +1056,12 @@ export default class TransceiverIcomController extends TransceiverSerialControll
           this.recvCallback(trimedData, "GET_DATA_MODE");
         }
         return;
+      // 送信状態の取得
+      case "1c":
+        if (trimedData.length === 16) {
+          this.recvCallback(trimedData, "GET_TX_STATUS");
+        }
+        return;
       default:
         AppMainLogger.warn(`処理対象外のデータが受信されました。${trimedData}`);
     }
@@ -998,6 +1100,11 @@ export default class TransceiverIcomController extends TransceiverSerialControll
 
     // コマンド部により処理を切り替え
     const cmd = trimedData.substring(8, 10);
+
+    // SPLITモードの場合は、トランシーブのデータがRx（メインバンドのVFO A）のものであることを確認する
+    if (this.state.isSplitMode && (cmd === "00" || cmd === "01") && !(await this.isSplitRxTransceive())) {
+      return;
+    }
 
     // トランシーブ関連のコマンド処理
     // 現在のバンド（メイン、サブ）を無線機から取得する
@@ -1136,8 +1243,14 @@ export default class TransceiverIcomController extends TransceiverSerialControll
     // memo: 無線機側でメイン／サブの切り替えが行われている可能性があるため、更新ターゲットを再取得する
     this.state.isMain = await this.isCurrentMainBand();
 
-    // サテライトモードがONの場合
-    if (this.state.isSatelliteMode) {
+    // SPLITモードで、メインバンドと確認できない場合は反映しない（RxでTxを上書きしないようにする）
+    if (this.state.isSplitMode && !this.state.isMain) {
+      AppMainLogger.debug(`${comId}：メインバンドと確認できないため、周波数を反映しません。 ${freqHz}`);
+      return;
+    }
+
+    // サテライトモード、SPLITモードの場合
+    if (this.state.isTxRxSeparated) {
       if (this.state.isMain) {
         // メインバンドの受信データをRx周波数とする
         res.data = { downlinkHz: freqHz, downlinkMode: "" } as DownlinkType;
@@ -1199,8 +1312,14 @@ export default class TransceiverIcomController extends TransceiverSerialControll
     // memo: 運用モードとデータモードは別コマンドで取得する必要があるため
     await this.fetchCurrentDataMode();
 
-    // サテライトモードがONの場合
-    if (this.state.isSatelliteMode) {
+    // SPLITモードで、メインバンドと確認できない場合は反映しない（RxでTxを上書きしないようにする）
+    if (this.state.isSplitMode && !this.state.isMain) {
+      AppMainLogger.debug(`${comId}：メインバンドと確認できないため、運用モードを反映しません。 ${recvModeText}`);
+      return;
+    }
+
+    // サテライトモード、SPLITモードの場合
+    if (this.state.isTxRxSeparated) {
       if (this.state.isMain) {
         if (this.state.currentRxOpeMode === recvMode) {
           AppMainLogger.debug(`${comId}: 同一スキップ Rx運用モード（無線機→RST）`);
@@ -1283,8 +1402,13 @@ export default class TransceiverIcomController extends TransceiverSerialControll
       return;
     }
 
-    // サテライトモードがONの場合
-    if (this.state.isSatelliteMode) {
+    // SPLITモードで、メインバンドと確認できない場合は反映しない（RxでTxを上書きしないようにする）
+    if (this.state.isSplitMode && !this.state.isMain) {
+      return;
+    }
+
+    // サテライトモード、SPLITモードの場合
+    if (this.state.isTxRxSeparated) {
       if (this.state.isMain) {
         if (this.state.currentRxDataMode === recvDataMode) {
           // AppMainLogger.debug(`${comId}: 同一スキップ Rxデータモード（無線機→RST）`);
@@ -1544,5 +1668,433 @@ export default class TransceiverIcomController extends TransceiverSerialControll
     AppMainLogger.debug(`制御切り替え サブバンドへ`);
     this.state.isMain = false;
     await this.sendAndSyncRecv(this.cmdMaker.makeSwitchToSubBand(), "SWITCH");
+  }
+
+  /**
+   * 無線機をSPLITモードにする
+   * 受信（Rx）はメインバンドのVFO A、送信（Tx）はVFO Bを使用する。
+   * @returns SPLITにできなかった場合はfalse（非対応の機種、送信中、無線機の応答なしなど）
+   */
+  private async enterSplitMode(): Promise<boolean> {
+    if (!this.splitSpec) {
+      AppMainLogger.warn(`SPLITに対応していない機種のため、SPLITモードにしません。`);
+      return false;
+    }
+
+    // 送信中にVFOを切り替えると、送信周波数が変わってしまうため、受信中であることを確認する
+    // memo: 送信状態を取得できない場合は、SPLITモード中の制御ができないため、失敗とする
+    const isTransmitting = await this.fetchIsTransmitting();
+    if (isTransmitting !== false) {
+      AppMainLogger.warn(
+        isTransmitting === null
+          ? `無線機の送信状態を取得できないため、SPLITモードにしません。`
+          : `無線機が送信中のため、SPLITモードにしません。`
+      );
+      return false;
+    }
+
+    this.state.satelliteMode = Constant.Transceiver.SatelliteMode.SPLIT;
+    this.state.endRxReadPending();
+    this.state.isVfoASelected = false;
+    this.state.isSplitOn = false;
+    this.state.isSplitOffPending = false;
+    this.state.pendingTone = null;
+    // 必ずメインバンドへの切り替えを送信する
+    this.state.isMain = false;
+
+    // サテライトモード中はVFO Bを使用できないため、RSTの状態にかかわらずOffにする
+    const isReady =
+      (await this.sendAndWaitOk(this.cmdMaker.makeSetSatelliteMode(false))) && (await this.setupSplitBand());
+    if (!isReady) {
+      AppMainLogger.warn(`無線機をSPLITに設定できませんでした。`);
+      await this.sendSplitOff();
+      this.state.satelliteMode = Constant.Transceiver.SatelliteMode.UNSET;
+      await this.getFreqFromIcom();
+      await this.getModeFromIcom();
+      return false;
+    }
+    AppMainLogger.debug(`SPLITモード（RST→無線機） On`);
+
+    // 現在のRxを画面に反映させる
+    // memo: 前回と同じ値でも、通知先がRxに変わるため、必ず通知されるようにする
+    this.state.currentRxOpeMode = "";
+    await this.getModeFromIcom();
+    this.state.isRecvRxFreqUpdate = true;
+
+    // Txは、次の定期処理で必ず送信する
+    this.state.requestTxResend();
+
+    return true;
+  }
+
+  /**
+   * SPLITで使用するバンド、VFOを準備する
+   * @returns メインバンドのVFO Aを選択し、SPLITをOnにできた場合はtrue
+   */
+  private async setupSplitBand(): Promise<boolean> {
+    if (!(await this.switchMainBand())) {
+      return false;
+    }
+    await this.getFreqFromIcom();
+    // memo: 入れ替え後のバンドのVFOとSPLITは、この後のensureSplitReadyで設定する
+    await this.switchBandIfNeed();
+    return await this.ensureSplitReady();
+  }
+
+  /**
+   * メインバンドのVFO Aを選択し、SPLITがOnの状態にする（既にその状態の場合は何も送信しない）
+   * @returns できなかった場合はfalse（次の周期で再試行する）
+   */
+  private async ensureSplitReady(): Promise<boolean> {
+    if (!(await this.switchMainBand())) {
+      return false;
+    }
+    if (!this.state.isVfoASelected) {
+      this.state.isVfoASelected = await this.sendAndWaitOk(this.cmdMaker.makeSwitchVfoA());
+    }
+    if (this.state.isVfoASelected && !this.state.isSplitOn) {
+      this.state.isSplitOn = await this.sendAndWaitOk(this.cmdMaker.makeSetSplit(true));
+    }
+    return this.state.isVfoASelected && this.state.isSplitOn;
+  }
+
+  /**
+   * VFO Aを選択し、無線機のSPLITをOffにする
+   * 送信中は、送信周波数が変わってしまうため行わない。できなかった場合は、定期処理で再試行する。
+   * @returns SPLITをOffにできた場合はtrue
+   */
+  private async sendSplitOff(): Promise<boolean> {
+    this.state.pendingTone = null;
+
+    if (await this.fetchIsTransmitting()) {
+      AppMainLogger.warn(`無線機が送信中のため、SPLITのOffを保留します。`);
+      this.state.isSplitOffPending = true;
+      return false;
+    }
+
+    const isVfoASelected = await this.sendAndWaitOk(this.cmdMaker.makeSwitchVfoA());
+    const isSplitOff = await this.sendAndWaitOk(this.cmdMaker.makeSetSplit(false));
+    this.state.isSplitOffPending = !isVfoASelected || !isSplitOff;
+    if (this.state.isSplitOffPending) {
+      AppMainLogger.warn(`無線機のSPLITをOffにできませんでした。`);
+      return false;
+    }
+
+    AppMainLogger.debug(`SPLITモード（RST→無線機） Off`);
+    return true;
+  }
+
+  /**
+   * （メインループ向け）保留している無線機のSPLITのOffを再試行する
+   * @returns 保留がない、またはOffにできた場合はtrue
+   */
+  private async retrySplitOff(): Promise<boolean> {
+    if (!this.state.isSplitOffPending) {
+      return true;
+    }
+    if (!(await this.sendSplitOff())) {
+      return false;
+    }
+    // 保留中はTx側（VFO B）の値を読み取っている可能性があるため、読み取り直す
+    this.state.isRecvRxFreqUpdate = true;
+    return true;
+  }
+
+  /**
+   * 接続の停止時に、無線機がSPLITの場合はOffにする
+   */
+  private async sendSplitOffOnStop(): Promise<void> {
+    if ((!this.state.isSplitMode && !this.state.isSplitOffPending) || !this.isReady()) {
+      return;
+    }
+
+    try {
+      // ロック取得（実行中の処理の完了を待つ）
+      await this.lock.acquire(-1);
+      // memo: 送信中などでOffにできなかった場合は、次の接続時の初期化でOffにする
+      await this.sendSplitOff();
+      this.state.satelliteMode = Constant.Transceiver.SatelliteMode.UNSET;
+    } finally {
+      this.lock.release();
+    }
+  }
+
+  /**
+   * （メインループ向け）SPLITモードで、無線機と送受信を行う
+   * 送信中、または送信状態を取得できない場合は、読み書きを行わず、要求を保持して次の周期に再試行する。
+   */
+  private async sendAndRecvForSplit(comId: number): Promise<void> {
+    // 処理するものがない場合は、何も送信しない
+    const isReady = this.state.isVfoASelected && this.state.isSplitOn;
+    if (isReady && !this.state.isRxUpdate() && !this.isSplitTxUpdate()) {
+      return;
+    }
+
+    if ((await this.fetchIsTransmitting()) !== false) {
+      AppMainLogger.debug(`${comId}：送信中、または送信状態を取得できないため、無線機の制御を見送ります。`);
+      return;
+    }
+
+    if (!(await this.ensureSplitReady())) {
+      return;
+    }
+
+    // Rx（VFO A）
+    if (this.state.isRxUpdate()) {
+      if (await this.switchBandIfNeed()) {
+        // 入れ替え後のバンドには、VFO、SPLIT、Txが設定されていないため、設定し直す
+        this.state.isVfoASelected = false;
+        this.state.isSplitOn = false;
+        this.state.requestTxResend();
+        if (!(await this.ensureSplitReady())) {
+          return;
+        }
+      }
+      await this.sendAndRecvForMainForLoop(comId);
+    }
+
+    // Tx（VFO B）
+    await this.sendTxForSplit(comId);
+  }
+
+  /**
+   * SPLITモードで、無線機へ送信するTxの項目があるかを返す
+   */
+  private isSplitTxUpdate(): boolean {
+    return this.state.isReqTxFreqUpdate || this.state.isReqTxModeUpdate || this.state.pendingTone !== null;
+  }
+
+  /**
+   * SPLITモードで、Tx（VFO B）の周波数、運用モード、トーンを送信する
+   */
+  private async sendTxForSplit(comId: number): Promise<void> {
+    if (!this.splitSpec) {
+      return;
+    }
+
+    // 前回送信した値からの変化が小さい場合は、送信しない
+    const thresholdHz = getIcomSplitTxThresholdHz(this.splitSpec, this.state.getReqTxMode());
+    if (this.state.isReqTxFreqUpdate && !this.state.shouldSendTxFreq(thresholdHz)) {
+      this.state.isReqTxFreqUpdate = false;
+    }
+
+    // VFOを切り替えずに設定できる機種
+    if (this.splitSpec.canWriteUnselectedVfo) {
+      await this.sendTxFreqForSplit(comId, async (freqHz) => {
+        return await this.sendAndWaitOk(this.cmdMaker.makeSetUnselectedVfoFreq(freqHz));
+      });
+      await this.sendTxModeForSplit(comId, async (opeMode, dataMode) => {
+        return await this.sendAndWaitOk(this.cmdMaker.makeSetUnselectedVfoMode(opeMode, dataMode));
+      });
+      // トーンは、選択中のVFOにしか設定できない
+      if (this.state.pendingTone) {
+        await this.doOnVfoB(async () => await this.sendToneForSplit());
+      }
+      return;
+    }
+
+    // VFO Bに切り替えて設定する機種
+    if (!this.isSplitTxUpdate()) {
+      return;
+    }
+    await this.doOnVfoB(async () => {
+      await this.sendTxFreqForSplit(comId, async (freqHz) => {
+        // memo: 周波数の設定には、無線機からの応答がない
+        await this.sendFreq(freqHz);
+        return true;
+      });
+      await this.sendTxModeForSplit(comId, async (opeMode, dataMode) => {
+        return (
+          (await this.sendAndWaitOk(this.cmdMaker.makeSetOpeMode(opeMode))) &&
+          (await this.sendAndWaitOk(this.cmdMaker.makeSetDataMode(dataMode)))
+        );
+      });
+      await this.sendToneForSplit();
+    });
+  }
+
+  /**
+   * SPLITモードで、Tx周波数の要求を送信する（失敗した場合は、要求を残し、次の周期に再試行する）
+   * @param send 送信処理（成功した場合はtrueを返す）
+   */
+  private async sendTxFreqForSplit(comId: number, send: (freqHz: number) => Promise<boolean>): Promise<void> {
+    if (!this.state.isReqTxFreqUpdate) {
+      return;
+    }
+
+    const seq = this.state.beginSend("txFreq");
+    const freqHz = this.state.getReqTxFreqHz();
+    AppMainLogger.debug(`${comId}：Tx周波数（RST→無線機） ${freqHz}`);
+    if (!(await send(freqHz))) {
+      AppMainLogger.warn(`Tx周波数を設定できなかったため、次の周期で再試行します。 ${freqHz}`);
+      return;
+    }
+    this.state.endSend("txFreq", seq);
+    this.state.markTxFreqSent(freqHz, seq);
+  }
+
+  /**
+   * SPLITモードで、Txの運用モードの要求を送信する（失敗した場合は、要求を残し、次の周期に再試行する）
+   * @param send 送信処理（成功した場合はtrueを返す）
+   */
+  private async sendTxModeForSplit(
+    comId: number,
+    send: (opeMode: string, dataMode: string) => Promise<boolean>
+  ): Promise<void> {
+    if (!this.state.isReqTxModeUpdate) {
+      return;
+    }
+
+    const seq = this.state.beginSend("txMode");
+    const opeMode = this.state.getReqTxMode();
+    const dataMode = this.state.getReqTxDataMode();
+    AppMainLogger.debug(`${comId}：Tx運用モード（RST→無線機） ${opeMode}/${dataMode}`);
+    if (!(await send(opeMode, dataMode))) {
+      AppMainLogger.warn(`Tx運用モードを設定できなかったため、次の周期で再試行します。 ${opeMode}/${dataMode}`);
+      return;
+    }
+    this.state.endSend("txMode", seq);
+  }
+
+  /**
+   * SPLITモードで、保留しているトーンを、選択中のVFO（VFO B）に設定する
+   * 失敗した場合は、保留のままとし、次の周期に再試行する。
+   */
+  private async sendToneForSplit(): Promise<void> {
+    const tone = this.state.pendingTone;
+    if (!tone) {
+      return;
+    }
+
+    let toneFreqCmd: Uint8Array | null = null;
+    if (tone.toneHz !== null) {
+      try {
+        toneFreqCmd = this.cmdMaker.makeSetToneFreqCmd(tone.toneHz);
+      } catch (e) {
+        // 設定できない値のため、再試行しない
+        AppMainLogger.warn(`設定できないトーン周波数のため、設定しません。 ${String(e)}`);
+        this.state.pendingTone = null;
+        return;
+      }
+    }
+
+    AppMainLogger.debug(`TONE設定（RST→無線機） ${tone.toneHz ?? "Off"}`);
+    const isDone =
+      (await this.sendAndWaitOk(this.cmdMaker.makeSetToneCmd(toneFreqCmd !== null))) &&
+      (toneFreqCmd === null || (await this.sendAndWaitOk(toneFreqCmd)));
+    // 送信中に新しい要求が届いた場合は、残しておく
+    if (isDone && this.state.pendingTone === tone) {
+      this.state.pendingTone = null;
+    }
+  }
+
+  /**
+   * VFO Bを選択して処理を行い、VFO Aに戻す
+   * 送信中は、VFOの切り替えで送信周波数が変わってしまうため行わない。
+   * VFO Aに戻せなかった場合は、次の周期に、他の処理より先に再試行する。
+   */
+  private async doOnVfoB(action: () => Promise<void>): Promise<void> {
+    if ((await this.fetchIsTransmitting()) !== false) {
+      AppMainLogger.debug(`送信中、または送信状態を取得できないため、VFO Bの設定を見送ります。`);
+      return;
+    }
+
+    // memo: 応答がない場合も切り替わっている可能性があるため、結果によらずVFO Aに戻す
+    this.state.isVfoASelected = false;
+    try {
+      if (await this.sendAndWaitOk(this.cmdMaker.makeSwitchVfoB())) {
+        await action();
+      }
+    } finally {
+      this.state.isVfoASelected = await this.sendAndWaitOk(this.cmdMaker.makeSwitchVfoA());
+    }
+    if (!this.state.isVfoASelected) {
+      AppMainLogger.warn(`VFO Aに戻せなかったため、次の周期で再試行します。`);
+    }
+  }
+
+  /**
+   * SPLITモードの、AutoOn時の初期処理
+   * 送信中などで設定できなかったものは、定期処理で送信する。
+   */
+  private async initAutoOnForSplit(
+    txFreqHz: number,
+    rxFreqHz: number,
+    txModeText: string,
+    rxModeText: string,
+    toneHz: number | null
+  ): Promise<void> {
+    if (rxFreqHz) {
+      this.state.setReqRxFreqHz(rxFreqHz, true);
+    }
+    if (txFreqHz) {
+      this.state.setReqTxFreqHz(txFreqHz, true);
+    }
+    this.state.setReqRxMode(...this.getValFromModeText(rxModeText), true);
+    this.state.setReqTxMode(...this.getValFromModeText(txModeText), true);
+
+    // トーンは、FM、FM-Dでのみ設定できる
+    const isToneMode =
+      txModeText === Constant.Transceiver.OpeMode.FM || txModeText === Constant.Transceiver.OpeMode.FM_D;
+    this.state.pendingTone = { toneHz: isToneMode && toneHz ? toneHz : null };
+
+    this.comId += 1;
+    await this.sendAndRecvForSplit(this.comId);
+  }
+
+  /**
+   * SPLITモードの、AutoOff時の処理（VFO BのトーンをOffにする）
+   * 送信中などで設定できなかった場合は、定期処理で送信する。
+   */
+  private async autoOffForSplit(): Promise<void> {
+    this.state.pendingTone = { toneHz: null };
+    if ((await this.fetchIsTransmitting()) === false && (await this.ensureSplitReady())) {
+      await this.doOnVfoB(async () => await this.sendToneForSplit());
+    }
+  }
+
+  /**
+   * SPLITモードで受信したトランシーブのデータが、Rx（メインバンドのVFO A）のものかを判定する
+   * 送信中は、無線機の表示がTx側（VFO B）に変わり、Txの周波数・運用モードが通知されるため、対象としない。
+   */
+  private async isSplitRxTransceive(): Promise<boolean> {
+    // RSTがVFO Bを選択している間のデータは、RSTの操作によるもの
+    if (!this.state.isVfoASelected) {
+      return false;
+    }
+
+    // サブバンドの操作は、Rx/Txのいずれでもないため反映しない
+    this.state.isMain = await this.isCurrentMainBand();
+    if (!this.state.isMain) {
+      // 操作中のバンドの切り替えを避けるため、送信を一時停止する。再開後に、メインバンドのRxを読み取り直す
+      this.state.isRecvRxFreqUpdate = true;
+      this.waitTimer.start(Constant.Transceiver.TRANSCEIVE_WAIT_MS);
+      return false;
+    }
+
+    const isTransmitting = await this.fetchIsTransmitting();
+    if (isTransmitting === null) {
+      // 送信中かを確認できない場合は反映せず、次の周期で読み取り直す
+      this.state.isRecvRxFreqUpdate = true;
+    }
+    return isTransmitting === false;
+  }
+
+  /**
+   * 無線機が送信中かを取得する
+   * @returns 取得できなかった場合はnull
+   */
+  private async fetchIsTransmitting(): Promise<boolean | null> {
+    const res = await this.sendAndSyncRecv(this.cmdMaker.makeGetTxStatus(), "GET_TX_STATUS");
+    return TransceiverIcomRecvParser.parseIsTransmitting(res);
+  }
+
+  /**
+   * 設定コマンドを送信し、OK（FB）の応答を確認する（応答がない場合はリトライする）
+   * @returns OKの応答を受信した場合はtrue
+   */
+  private async sendAndWaitOk(cmdData: Uint8Array): Promise<boolean> {
+    const res = await this.sendAndSyncRecvWithRetry(cmdData, "SET_ACK", MAX_CMD_SEND_RETRY_COUNT);
+    return res.substring(8, 10) === "fb";
   }
 }

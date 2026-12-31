@@ -1,3 +1,10 @@
+import type Constant from "@/common/Constant.js";
+
+/**
+ * 無線機のサテライトモード（未設定／SATELLITE／SPLIT）
+ */
+export type SatelliteModeType = (typeof Constant.Transceiver.SatelliteMode)["UNSET" | "SATELLITE" | "SPLIT"];
+
 /**
  * 衛星識別情報(衛星IDと名称)を表すタイプ
  */
@@ -63,6 +70,8 @@ export type DefaultSatelliteType = {
   toneHz: number | null;
   // 衛星モード有効化フラグ
   enableSatelliteMode: boolean;
+  // SPLITモード有効化フラグ（衛星モード有効化フラグと両方trueの場合は、衛星モードを優先する）
+  enableSplitMode: boolean;
   // 衛星モード
   satelliteMode: string;
   // 固定モード（衛星固定/受信固定/送信固定）

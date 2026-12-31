@@ -29,6 +29,17 @@ export const CivCommand = class {
   // メインバンドとサブバンドを入れ替える
   static readonly INVERT_BAND = 0xb0;
 
+  // SPLITの設定
+  static readonly SET_SPLIT = 0x0f;
+  // 選択／非選択VFOの周波数の設定
+  static readonly VFO_FREQUENCY = 0x25;
+  // 選択／非選択VFOの運用モードの設定
+  static readonly VFO_MODE = 0x26;
+  // 非選択VFOの指定（VFO_FREQUENCY、VFO_MODEのサブコマンド）
+  static readonly UNSELECTED_VFO = 0x01;
+  // 送受信状態
+  static readonly TRX_STATUS = 0x1c;
+
   // // 連続するコマンドの結合を回避するためのパディング
   // static readonly PADDING = 0x00;
 
@@ -121,6 +132,78 @@ export default class TransceiverIcomCmdMaker {
   }
 
   /**
+   * VFO Bに切り替えコマンドを返す
+   */
+  public makeSwitchVfoB(): Uint8Array {
+    return new Uint8Array([
+      ...this.makePrefix(),
+      // コマンド部
+      CivCommand.SWITCH_BAND,
+      0x01, // VFO Bにする
+      ...this.makeSuffix(),
+    ]);
+  }
+
+  /**
+   * SPLITの設定（On/Off）コマンドを返す
+   */
+  public makeSetSplit(isOn: boolean): Uint8Array {
+    return new Uint8Array([
+      ...this.makePrefix(),
+      // コマンド部
+      CivCommand.SET_SPLIT,
+      isOn ? 0x01 : 0x00,
+      ...this.makeSuffix(),
+    ]);
+  }
+
+  /**
+   * 選択していないVFOに周波数を設定するコマンドを返す
+   * memo: IC-9700のメインバンドのみ。サテライトモード中は使用できない
+   */
+  public makeSetUnselectedVfoFreq(freq: number): Uint8Array {
+    return new Uint8Array([
+      ...this.makePrefix(),
+      // コマンド部
+      CivCommand.VFO_FREQUENCY,
+      CivCommand.UNSELECTED_VFO,
+      ...this.makeFreqData(freq),
+      ...this.makeSuffix(),
+    ]);
+  }
+
+  /**
+   * 選択していないVFOに運用モード、データモードを設定するコマンドを返す
+   * memo: IC-9700のメインバンドのみ。サテライトモード中は使用できない
+   */
+  public makeSetUnselectedVfoMode(mode: string, dataMode: string): Uint8Array {
+    return new Uint8Array([
+      ...this.makePrefix(),
+      // コマンド部
+      CivCommand.VFO_MODE,
+      CivCommand.UNSELECTED_VFO,
+      parseInt(mode, 16),
+      parseInt(dataMode, 16),
+      // memo: 1A06と異なり、データモードOffでもフィルターは01～03で指定する
+      CivCommand.Filter.FIL1,
+      ...this.makeSuffix(),
+    ]);
+  }
+
+  /**
+   * 無線機の送信状態を取得するコマンドを返す
+   */
+  public makeGetTxStatus(): Uint8Array {
+    return new Uint8Array([
+      ...this.makePrefix(),
+      // コマンド部
+      CivCommand.TRX_STATUS,
+      0x00,
+      ...this.makeSuffix(),
+    ]);
+  }
+
+  /**
    * 無線機のバンドを取得するコマンドを返す
    */
   public makeGetBand(): Uint8Array {
@@ -176,21 +259,30 @@ export default class TransceiverIcomCmdMaker {
    * 無線機に周波数を設定するコマンドを返す
    */
   public makeSetFreq(freq: number): Uint8Array {
-    // 周波数を10桁の文字列に変換
-    const freqStr = Math.floor(freq).toString();
-    const freqs = freqStr.padStart(10, "0").split("");
-
     return new Uint8Array([
       ...this.makePrefix(),
       // コマンド部
       CivCommand.SET_FREQUENCY,
+      ...this.makeFreqData(freq),
+      ...this.makeSuffix(),
+    ]);
+  }
+
+  /**
+   * 周波数のデータ部（BCD、下位の桁から順の5バイト）を返す
+   */
+  private makeFreqData(freq: number): number[] {
+    // 周波数を10桁の文字列に変換
+    const freqStr = Math.floor(freq).toString();
+    const freqs = freqStr.padStart(10, "0").split("");
+
+    return [
       parseInt(freqs[8] + freqs[9], 16),
       parseInt(freqs[6] + freqs[7], 16),
       parseInt(freqs[4] + freqs[5], 16),
       parseInt(freqs[2] + freqs[3], 16),
       parseInt(freqs[0] + freqs[1], 16),
-      ...this.makeSuffix(),
-    ]);
+    ];
   }
 
   /**

@@ -140,6 +140,45 @@ describe("TransceiverModeCoordinator.startAutoMode", () => {
     expect(state.dopplerShiftMode.value).toBe(dopplerShiftMode);
   });
 
+  it.each([
+    { satelliteMode: true, expected: Constant.Transceiver.SatelliteMode.SATELLITE },
+    { satelliteMode: false, expected: Constant.Transceiver.SatelliteMode.UNSET },
+  ])(
+    "衛星設定のサテライトモードが$satelliteModeの場合、無線機へモード「$expected」を設定すること",
+    async ({ satelliteMode, expected }) => {
+      const appConfig = new AppConfigModel();
+      appConfig.transceiver.port = "COM3";
+      appConfig.transceiver.transceiverId = "IC-9700";
+      appConfig.transceiver.baudrateBps = "9600";
+      appConfig.transceiver.autoTrackingIntervalSec = "1";
+
+      const state = createState();
+      const coordinator = createCoordinator(false, state);
+
+      vi.spyOn(ApiAppConfig, "getAppConfig").mockResolvedValue(appConfig);
+      vi.spyOn(ApiTransceiver, "isReady").mockResolvedValue({ status: true, data: true, message: null });
+      const setSatelliteModeSpy = vi.spyOn(ApiTransceiver, "setSatelliteMode").mockResolvedValue(true);
+      vi.spyOn(ApiTransceiver, "transceiverInitAutoOn").mockResolvedValue(undefined);
+      vi.spyOn(ActiveSatServiceHub, "getInstance").mockReturnValue({
+        getSatService: () => null,
+        getActiveSatTransceiverSetting: () => ({
+          downlink: { downlinkHz: 435633000, downlinkMode: "USB" },
+          uplink: { uplinkHz: 145970000, uplinkMode: "LSB" },
+          beacon: null,
+          satelliteMode,
+          satTrackMode: null,
+          dopplerShiftMode: Constant.Transceiver.DopplerShiftMode.FIXED_SAT,
+          toneHz: null,
+        }),
+      } as unknown as ActiveSatServiceHub);
+
+      expect(await coordinator.startAutoMode()).toBe(true);
+
+      expect(setSatelliteModeSpy).toHaveBeenCalledExactlyOnceWith(expected);
+      expect(state.satelliteMode.value).toBe(expected);
+    }
+  );
+
   it("固定モードを設定しない指定の場合、メイン画面の固定モードが維持されること", async () => {
     const appConfig = new AppConfigModel();
     appConfig.transceiver.port = "COM3";

@@ -14,6 +14,8 @@ import { ref } from "vue";
 
 const createState = (): RecvFreqResolverState => ({
   rxFrequency: ref("0480.000.000"),
+  satelliteMode: ref(Constant.Transceiver.SatelliteMode.SATELLITE),
+  txFrequencyAdjustment: ref("+000.000"),
   rxFrequencyAdjustment: ref("+000.000"),
   txBaseFreq: ref(2430000000),
   rxBaseFreq: ref(480000000),
@@ -192,6 +194,39 @@ describe("TransceiverRecvFreqResolver.applyFromTransceiver", () => {
       plainRxBaseFreq: 480000000,
       plainTxBaseFreq: 2430000000,
     });
+  });
+
+  it("Rx周波数受信かつAutoOnかつSPLIT中、Rxの基準周波数のみ更新され、Txの基準周波数は画面操作による調整も含めて維持されること", async () => {
+    const state = createState();
+    state.satelliteMode.value = Constant.Transceiver.SatelliteMode.SPLIT;
+    state.rxFrequencyAdjustment.value = "+001.000";
+    state.txFrequencyAdjustment.value = "-002.000";
+    // Txは、設定値145.990MHz、補正値-2kHz、ホイール操作+5kHz
+    state.txBaseFreq.value = 145993000;
+    const baseFreqMgr = new TransceiverBaseFreqMgr();
+    baseFreqMgr.setPlainBaseFreqs(145800000, 145990000);
+    const calcSumSpy = vi.spyOn(TransceiverDopplerCalc.prototype, "calcBaseFreqByShiftedRxFreq");
+    vi.spyOn(TransceiverDopplerCalc.prototype, "calcRxBaseFreqByShiftedRxFreq").mockResolvedValue(145811000);
+    const calcWithAdjust = vi.fn();
+    const resolver = new TransceiverRecvFreqResolver(
+      state,
+      { tranceiverAuto: true } as never,
+      baseFreqMgr,
+      ref(new Date("2026-05-09T00:00:00.000Z")),
+      () => 1000,
+      calcWithAdjust,
+      () => 0
+    );
+
+    await resolver.applyFromTransceiver({
+      status: true,
+      data: { downlinkHz: 145812000 },
+    } as unknown as ApiResponse<UplinkType | DownlinkType>);
+
+    expect(state.rxFrequency.value).toBe("0145.812.000");
+    expect(calcSumSpy).not.toHaveBeenCalled();
+    expect(calcWithAdjust).toHaveBeenCalledTimes(1);
+    expect(baseFreqMgr.getPlainBaseFreqs()).toEqual({ plainRxBaseFreq: 145810000, plainTxBaseFreq: 145995000 });
   });
 
   describe("受信処理のスキップ中（Auto開始処理中）の場合", () => {

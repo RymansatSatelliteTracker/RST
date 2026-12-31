@@ -1,3 +1,4 @@
+import Constant from "@/common/Constant.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   bcd,
@@ -29,7 +30,7 @@ describe("TransceiverIcomController.initAutoOn / autoOff", () => {
   async function startSatelliteMode() {
     ctx = createIcomContext();
     await startAndClear(ctx);
-    await ctx.controller.setSatelliteMode(true);
+    await ctx.controller.setSatelliteMode(Constant.Transceiver.SatelliteMode.SATELLITE);
     ctx.serial().clearSent();
   }
 

@@ -114,6 +114,25 @@ export default class TransceiverIcomRecvParser {
   }
 
   /**
+   * 無線機から受信した送信状態の取得（1C00）の応答をパースする
+   * @param {string} recvData 受信データ
+   * @returns true：送信中、false：受信中、null：応答を解析できない（タイムアウトなど）
+   */
+  public static parseIsTransmitting(recvData: string): boolean | null {
+    if (recvData.substring(8, 12) !== "1c00") {
+      return null;
+    }
+    switch (recvData.substring(12, 14)) {
+      case "00":
+        return false;
+      case "01":
+        return true;
+      default:
+        return null;
+    }
+  }
+
+  /**
    * 受信データについて、プリアンブル以降を読む（先頭に"00"がついている場合があるので、そこは読み捨てる）
    */
   public static trimRecvData(recvData: string) {
