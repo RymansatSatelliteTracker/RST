@@ -147,3 +147,24 @@ describe("CanvasUtil.setupHiDpiCanvas", () => {
     expect(canvas.width).toBe(300);
   });
 });
+
+describe("CanvasUtil.getIlluminationState", () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+  });
+
+  afterEach(() => {
+    setActivePinia(undefined);
+  });
+
+  it.each([
+    { name: "AOSがnullなら欠損表示を返す", aos: null, los: 0, expected: "―" },
+    { name: "LOSがundefinedなら欠損表示を返す", aos: 0, los: undefined, expected: "―" },
+    { name: "AOSとLOSが日照なら日照のみを返す", aos: 0, los: 0, expected: "日照" },
+    { name: "AOSとLOSが本影なら本影のみを返す", aos: 1, los: 1, expected: "本影" },
+    { name: "日照から本影への遷移を表示する", aos: 0, los: 1, expected: "日照 -> 本影" },
+    { name: "本影から日照への遷移を表示する", aos: 1, los: 0, expected: "本影 -> 日照" },
+  ])("$name", ({ aos, los, expected }) => {
+    expect(CanvasUtil.getIlluminationState(aos, los)).toBe(expected);
+  });
+});
