@@ -64,6 +64,12 @@ const readOrbitHeightRatio = async (page: Page): Promise<number> => {
   });
 };
 
+const isEquatorialOrbitDrawn = async (page: Page): Promise<boolean> => {
+  const ratio = await readOrbitHeightRatio(page);
+  // ピクセル座標への丸めで水平に描画されることがある。未描画の -1 は除く。
+  return ratio >= 0 && ratio < EQUATORIAL_MAX_RATIO;
+};
+
 test.describe("アクティブ衛星の復元", () => {
   test.describe("前回終了時のアクティブ衛星がグループ内の2つ目の場合", () => {
     test.use({
@@ -91,8 +97,7 @@ test.describe("アクティブ衛星の復元", () => {
 
       // 1つ目の衛星（赤道軌道）に切り替える
       await selectSatellite(page, TEST_SATS.equatorial.name);
-      await expect.poll(() => readOrbitHeightRatio(page)).toBeGreaterThan(0);
-      await expect.poll(() => readOrbitHeightRatio(page)).toBeLessThan(EQUATORIAL_MAX_RATIO);
+      await expect.poll(() => isEquatorialOrbitDrawn(page)).toBe(true);
       await expect.poll(() => readSavedActiveSatelliteId(page)).toBe(TEST_SATS.equatorial.satelliteId);
 
       // 2つ目の衛星（極軌道）に戻す
@@ -112,8 +117,7 @@ test.describe("アクティブ衛星の復元", () => {
 
     test("起動後、衛星選択ボックスと地図の軌道が1つ目の衛星で一致する", async ({ page }) => {
       await expect.poll(() => readSelectedSatellite(page), { timeout: 15 * 1000 }).toBe(TEST_SATS.equatorial.name);
-      await expect.poll(() => readOrbitHeightRatio(page), { timeout: 15 * 1000 }).toBeGreaterThan(0);
-      await expect.poll(() => readOrbitHeightRatio(page)).toBeLessThan(EQUATORIAL_MAX_RATIO);
+      await expect.poll(() => isEquatorialOrbitDrawn(page), { timeout: 15 * 1000 }).toBe(true);
       expect(await readSavedActiveSatelliteId(page)).toBe(TEST_SATS.equatorial.satelliteId);
     });
   });
