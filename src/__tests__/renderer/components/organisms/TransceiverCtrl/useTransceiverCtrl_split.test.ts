@@ -36,6 +36,7 @@ describe("useTransceiverCtrl（SPLIT）", () => {
   let setting: ReturnType<ActiveSatServiceHub["getActiveSatTransceiverSetting"]>;
   // メイン側からの通知を模擬するためのコールバック
   let onRecvFreq: (res: ApiResponse<UplinkType | DownlinkType>) => void | Promise<void>;
+  let onRecvMode: (res: ApiResponse<UplinkType | DownlinkType>) => void;
   let onDopplerWait: (res: ApiResponse<boolean>) => void;
   let onChangeSat: () => void | Promise<void>;
 
@@ -91,7 +92,9 @@ describe("useTransceiverCtrl（SPLIT）", () => {
     vi.spyOn(ApiTransceiver, "onChangeTransceiverFrequency").mockImplementation((cb) => {
       onRecvFreq = cb;
     });
-    vi.spyOn(ApiTransceiver, "onChangeTransceiverMode").mockImplementation(() => {});
+    vi.spyOn(ApiTransceiver, "onChangeTransceiverMode").mockImplementation((cb) => {
+      onRecvMode = cb;
+    });
     vi.spyOn(ApiTransceiver, "onSaveTransceiverFrequency").mockImplementation(() => {});
 
     // ドップラーファクターのみ固定値とし、基準周波数の計算は実際の処理を使う
@@ -228,6 +231,54 @@ describe("useTransceiverCtrl（SPLIT）", () => {
       expect(ctrl.rxFrequency.value).toBe("0435.800.000");
       expect(ctrl.txFrequency.value).toBe("0435.800.000");
       expect(ctrl.txOpeMode.value).toBe("USB");
+    });
+
+    /** SATELLITE（Rx/Txが別のバンド）からSPLITにする */
+    async function changeToSplitFromOtherBand() {
+      const ctrl = await mountCtrl();
+      await ctrl.changeSatelliteMode(SATELLITE);
+      await flush();
+      ctrl.rxFrequency.value = "0437.800.000";
+      ctrl.rxOpeMode.value = "FM";
+      await flush();
+      await ctrl.changeSatelliteMode(SPLIT);
+      await flush();
+      return ctrl;
+    }
+
+    /** 無線機からRxの運用モード、周波数が通知された状態にする */
+    async function recvRx(downlinkHz: number, downlinkMode: string) {
+      onRecvMode(new ApiResponse(true, null, { downlinkHz: null, downlinkMode } as unknown as DownlinkType));
+      await onRecvFreq(new ApiResponse(true, null, { downlinkHz, downlinkMode: "" } as DownlinkType));
+      await flush();
+    }
+
+    it("TxをRxにそろえた後、無線機からSPLITのRxが通知された場合は、Txもその値にそろえること", async () => {
+      const ctrl = await changeToSplitFromOtherBand();
+      setFreqSpy.mockClear();
+
+      // IC-9700は、サテライトモードと通常のVFOの周波数を別々に保持しているため、異なる値が通知される
+      await recvRx(435188500, "USB-D");
+
+      expect([ctrl.rxFrequency.value, ctrl.rxOpeMode.value]).toEqual(["0435.188.500", "USB-D"]);
+      expect([ctrl.txFrequency.value, ctrl.txOpeMode.value]).toEqual(["0435.188.500", "USB-D"]);
+      expect(setFreqSpy).toHaveBeenCalledWith({ uplinkHz: 435188500, uplinkMode: "" }, false);
+
+      // 以降のダイヤル操作には、Txを連動させない
+      await recvRx(435190000, "USB-D");
+      expect(ctrl.rxFrequency.value).toBe("0435.190.000");
+      expect(ctrl.txFrequency.value).toBe("0435.188.500");
+    });
+
+    it("TxをRxにそろえた後、通知の前に画面でTxを変更した場合は、Txを上書きしないこと", async () => {
+      const ctrl = await changeToSplitFromOtherBand();
+      ctrl.txFrequency.value = "0435.308.500";
+      ctrl.diffTxFrequency.value = 1;
+      await flush();
+
+      await recvRx(435188500, "FM");
+
+      expect(ctrl.txFrequency.value).toBe("0435.308.500");
     });
 
     it("RxとTxが同一バンドの場合は、Txを変えずにSPLITにすること", async () => {

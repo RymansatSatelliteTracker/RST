@@ -84,6 +84,9 @@ const useTransceiverCtrl = (currentDate: Ref<Date>) => {
   // サテライトモード切替時の状態保存/復元管理
   const { save, load } = useModeStateManager();
 
+  // TxをRxにそろえてSPLITにした後、無線機からのRxの通知を待っているか
+  let isTxAlignPending = false;
+
   // 直前のupdateFreq()でドップラーシフト待機中だったかどうか（ダイヤル操作終了の検出用）
   let wasDopplerWaiting = false;
 
@@ -333,6 +336,7 @@ const useTransceiverCtrl = (currentDate: Ref<Date>) => {
     if (isBeaconMode.value) {
       await beaconCoordinator.stop();
     }
+    isTxAlignPending = false;
 
     // SPLITは同一バンド内での運用のため、RxとTxのバンドが異なる場合はそのまま切り替えない
     if (newMode === Constant.Transceiver.SatelliteMode.SPLIT && !isRxTxSameBand()) {
@@ -344,10 +348,35 @@ const useTransceiverCtrl = (currentDate: Ref<Date>) => {
       }
 
       // Auto Off中は、TxをRxにそろえる
-      txFrequency.value = rxFrequency.value;
-      txOpeMode.value = rxOpeMode.value;
+      // MEMO: IC-9700は、サテライトモードと通常のVFOの周波数を別々に保持しているため、SPLITにするとRxが別の値に変わる場合がある。
+      //       そのため、切り替え後に無線機から通知されるRxにも、もう一度そろえる（alignTxWithRecvRx）
+      alignTxWithRx();
+      isTxAlignPending = true;
     }
     satelliteMode.value = newMode;
+  }
+
+  /**
+   * Txの周波数、運用モードを、Rxと同じ値にする
+   */
+  function alignTxWithRx(): void {
+    txFrequency.value = rxFrequency.value;
+    txOpeMode.value = rxOpeMode.value;
+  }
+
+  /**
+   * TxをRxにそろえてSPLITにした後、最初に無線機から通知されたRxに、Txをそろえる（以降のRxの変更には連動させない）
+   * @param res 無線機からの周波数の通知
+   */
+  function alignTxWithRecvRx(res: ApiResponse<UplinkType | DownlinkType>): void {
+    if (!isTxAlignPending || !res.status || !res.data || !("downlinkHz" in res.data)) {
+      return;
+    }
+    isTxAlignPending = false;
+
+    if (satelliteMode.value === Constant.Transceiver.SatelliteMode.SPLIT && !autoStore.tranceiverAuto) {
+      alignTxWithRx();
+    }
   }
 
   /**
@@ -376,6 +405,8 @@ const useTransceiverCtrl = (currentDate: Ref<Date>) => {
     if (result || !isSplit) {
       return;
     }
+    // 無線機に設定できていないため、Rxは通知されない
+    isTxAlignPending = false;
 
     // 無線機が未接続の場合は、SATELLITEと同じく画面の選択のみ変更できるようにする
     const isReady = await ApiTransceiver.isReady();
@@ -489,6 +520,9 @@ const useTransceiverCtrl = (currentDate: Ref<Date>) => {
       // 変化量が0の場合は何もしない
       return;
     }
+
+    // 画面で変更したTxを、無線機から通知されたRxで上書きしない
+    isTxAlignPending = false;
 
     // ドップラーシフト基準周波数に画面で変更された変化量を反映する
     txBaseFreq.value = TransceiverUtil.subtractFrequencies(txBaseFreq.value, diffTxFrequency.value);
@@ -759,6 +793,7 @@ const useTransceiverCtrl = (currentDate: Ref<Date>) => {
     void ApiTransceiver.onChangeTransceiverFrequency(async (res: ApiResponse<UplinkType | DownlinkType>) => {
       // Tx、またはRxの周波数をRST側に反映する（AutoOn処理中は、無線機からの不要なデータ受信を無視する）
       await recvFreqResolver.applyFromTransceiver(res, coordinator.isRecvProcSkip);
+      alignTxWithRecvRx(res);
     });
 
     // 無線機の運用モードのイベントハンドラ
