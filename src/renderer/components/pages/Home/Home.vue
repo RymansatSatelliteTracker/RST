@@ -1,5 +1,5 @@
 <template>
-  <div class="container">
+  <div class="container no-page-vertical-scroll">
     <FrequencyEditor v-model:is-show="showFrequencyEditor" />
 
     <div class="menu_area">

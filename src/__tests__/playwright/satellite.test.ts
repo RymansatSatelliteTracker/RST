@@ -1,5 +1,6 @@
 import type { AppConfigModel } from "@/common/model/AppConfigModel.js";
 import { AppConfigSatelliteGroup } from "@/common/model/AppConfigModel.js";
+import { createDefaultSatellite } from "@/common/util/DefaultSatelliteUtil.js";
 import type { Page } from "playwright/test";
 import { expect, test } from "./fixtures";
 import { makeBaseAppConfig, makeOmmItem } from "./helpers/e2eTestData";
@@ -8,11 +9,11 @@ import { makeBaseAppConfig, makeOmmItem } from "./helpers/e2eTestData";
 const TEST_GROUP_ID = 1;
 const TEST_GROUP_NAME = "E2E";
 
-/** テスト用の衛星（軌道要素のみ用意し、起動時に既定衛星定義へ追加される） */
+/** テスト用の衛星（起動前に軌道要素と既定衛星定義の両方へ登録する） */
 const TEST_SATS = [
-  { noradId: 99911, name: "E2E-SAT-A" },
-  { noradId: 99912, name: "E2E-SAT-B" },
-  { noradId: 99913, name: "E2E-SAT-C" },
+  { satelliteId: 9201, noradId: 99911, name: "E2E-SAT-A" },
+  { satelliteId: 9202, noradId: 99912, name: "E2E-SAT-B" },
+  { satelliteId: 9203, noradId: 99913, name: "E2E-SAT-C" },
 ];
 
 /** 重複時の通知メッセージ */
@@ -80,6 +81,7 @@ test.describe("衛星", () => {
   test.use({
     testData: {
       appConfig: makeAppConfig(),
+      defaultSatellites: TEST_SATS.map((sat) => createDefaultSatellite(sat.satelliteId, sat.name, String(sat.noradId))),
       ommItems: TEST_SATS.map((sat) => makeOmmItem(sat.noradId, sat.name)),
     },
   });

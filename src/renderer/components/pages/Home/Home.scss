@@ -9,6 +9,11 @@ $main_bottom_space: 20px;
 $main_view_height: calc(100vh - $main_bottom_space);
 $main_left_map_height: calc($main_view_height - $header_height - $footer_height - $main_left_satellite_height - 20px);
 
+// メイン画面の下端からはみ出した部分は、ページ全体をスクロールさせずに見切る。
+:global(html:has(.no-page-vertical-scroll)) {
+  overflow-y: hidden;
+}
+
 .container {
   position: relative;
   display: flex;
