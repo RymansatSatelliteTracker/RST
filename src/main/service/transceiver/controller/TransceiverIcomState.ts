@@ -51,6 +51,8 @@ export default class TransceiverIcomState {
   public isSplitOn = false;
   // SPLITモードを終了したが、無線機のSPLITをOffにできていないか（送信中、応答なしなど。定期処理で再試行する）
   public isSplitOffPending = false;
+  // AutoOffなどで、SPLITで使用したVFO BのトーンをOffにする必要があるが、できていないか（SPLITをOffにするときに、あわせてOffにする）
+  public isToneOffPending = false;
   // （SPLIT）無線機にまだ設定していないトーン（toneHz=nullはトーンOff）。ない場合はnull
   public pendingTone: { toneHz: number | null } | null = null;
   // （SPLIT）無線機へ最後に送信したTx周波数（0の場合は、送信間引きによらず必ず送信する）
@@ -173,7 +175,12 @@ export default class TransceiverIcomState {
     this.reqTxMode = mode;
     this.reqTxDataMode = dataMode;
     this.reqSeq.txMode += 1;
-    // 運用モードによって送信間引きの閾値が異なるため、次のTx周波数は必ず送信させる
+    // 運用モードによって送信間引きの閾値が異なるため、間引いて送信していないTx周波数がある場合は、送信し直す
+    if (this.isSplitMode && this.reqTxFreqHz && this.lastSentTxFreqHz && this.reqTxFreqHz !== this.lastSentTxFreqHz) {
+      this.reqSeq.txFreq += 1;
+      this.isReqTxFreqUpdate = true;
+    }
+    // 次のTx周波数は必ず送信させる
     this.lastSentTxFreqHz = 0;
 
     // 現在のモードも更新しておく

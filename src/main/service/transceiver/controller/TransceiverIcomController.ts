@@ -32,6 +32,7 @@ type CommandType =
   | "GET_DATA_MODE"
   | "GET_BAND"
   | "GET_TX_STATUS"
+  | "GET_SATELLITE_MODE"
   | "SET_FREQ"
   | "SET_MODE"
   | "SET_DATA_MODE"
@@ -46,6 +47,7 @@ const responsiveCmds = [
   "GET_DATA_MODE",
   "GET_BAND",
   "GET_TX_STATUS",
+  "GET_SATELLITE_MODE",
   "SET_MODE",
   "SET_DATA_MODE",
   "SWITCH",
@@ -359,6 +361,16 @@ export default class TransceiverIcomController extends TransceiverSerialControll
       return;
     }
 
+    // 無線機のSPLITのOffを保留している場合は、先にOffにする（あわせて、VFO BのトーンをOffにする）
+    // memo: 送信中などでOffにできない場合は、バンドを切り替えると送信に影響するため何も書き込まず、Offにするときに行う
+    if (this.state.isSplitOffPending) {
+      this.state.isToneOffPending = true;
+      if (!(await this.retrySplitOff())) {
+        AppMainLogger.debug(`SPLITのOffを保留しているため、トーンのOffは、SPLITをOffにするときに行います。`);
+        return;
+      }
+    }
+
     // サブ・トーンOff
     // memo: サテライトモードOffの状態でもサブバンド側のTONEがOnのママになる場合があるため、サブ側のTONEもOffにする
     await this.switchSubBand();
@@ -388,6 +400,17 @@ export default class TransceiverIcomController extends TransceiverSerialControll
       const res = await this.sendAndSyncRecv(this.cmdMaker.makeSetSplit(false), "SET_ACK");
       // 送信中などで受け付けられなかった場合、および応答がない場合は、定期処理で再試行する
       this.state.isSplitOffPending = res.substring(8, 10) !== "fb";
+
+      // 無線機がSATELLITEのままの場合（前回の終了時の状態が残っている場合など）は、SATELLITEもOffにする
+      // memo: SATELLITE中は、SPLITのOffを受け付けない、または通常のVFOのSPLITに反映されない可能性があるため、SPLITもOffにし直す
+      if (res !== "TIMEOUT") {
+        if (await this.fetchIsRadioSatelliteMode()) {
+          this.state.isSplitOffPending = true;
+        }
+        if (this.state.isSplitOffPending) {
+          await this.sendSplitOff();
+        }
+      }
     }
 
     // サテライトモードOff
@@ -1083,6 +1106,9 @@ export default class TransceiverIcomController extends TransceiverSerialControll
           this.recvCallback(trimedData, "GET_TX_STATUS");
         }
         return;
+      // サテライトモードなどの取得（サブコマンド部で判定する）
+      case "16":
+        break;
       default:
         AppMainLogger.warn(`処理対象外のデータが受信されました。${trimedData}`);
     }
@@ -1092,7 +1118,7 @@ export default class TransceiverIcomController extends TransceiverSerialControll
     switch (resultSubCmd) {
       // サテライトモードの取得
       case "165a":
-        this.recvCallback(trimedData, "GET_DATA_MODE");
+        this.recvCallback(trimedData, "GET_SATELLITE_MODE");
         return;
     }
 
@@ -1737,7 +1763,9 @@ export default class TransceiverIcomController extends TransceiverSerialControll
     this.state.isVfoASelected = false;
     this.state.isSplitOn = false;
     this.state.isSplitOffPending = false;
-    this.state.pendingTone = null;
+    // SPLITに戻る場合は、保留しているトーンのOffを、定期処理で行う
+    this.state.pendingTone = this.state.isToneOffPending ? { toneHz: null } : null;
+    this.state.isToneOffPending = false;
     // 必ずメインバンドへの切り替えを送信する
     this.state.isMain = false;
 
@@ -1800,10 +1828,14 @@ export default class TransceiverIcomController extends TransceiverSerialControll
   /**
    * VFO Aを選択し、無線機のSPLITをOffにする
    * 送信中、または送信状態を取得できない場合は、送信周波数が変わるおそれがあるため行わない。
-   * できなかった場合は、定期処理で再試行する。
+   * できなかった場合は、定期処理で再試行する。再試行では、無線機がSATELLITEの場合は、先にSATELLITEをOffにする。
    * @returns SPLITをOffにできた場合はtrue
    */
   private async sendSplitOff(): Promise<boolean> {
+    // 送信中などで行えなかったトーンのOffは、SPLITをOffにするときに行う
+    if (this.state.pendingTone?.toneHz === null) {
+      this.state.isToneOffPending = true;
+    }
     this.state.pendingTone = null;
 
     // memo: 停止時は再試行の機会がないため、一時的な無応答では保留にならないよう、リトライする
@@ -1821,6 +1853,28 @@ export default class TransceiverIcomController extends TransceiverSerialControll
       );
       this.state.isSplitOffPending = true;
       return false;
+    }
+
+    // 無線機がSATELLITEの場合は、SPLITを設定できないため、先にSATELLITEをOffにする
+    if (this.state.isSplitOffPending && (await this.fetchIsRadioSatelliteMode())) {
+      if (!(await this.sendAndWaitOk(this.cmdMaker.makeSetSatelliteMode(false)))) {
+        AppMainLogger.warn(`無線機のSATELLITEをOffにできないため、SPLITのOffを保留します。`);
+        return false;
+      }
+      AppMainLogger.debug(`サテライトモード（RST→無線機） false`);
+    }
+
+    // 保留しているトーンのOffを行う（トーンは、SPLITで使用したVFO Bに設定されている）
+    if (this.state.isToneOffPending) {
+      await this.doOnVfoB(async () => {
+        await this.sendAndWaitOk(this.cmdMaker.makeSetToneCmd(false));
+        this.state.isToneOffPending = false;
+      });
+      if (this.state.isToneOffPending) {
+        // 送信が始まった場合など。次の周期に再試行する
+        this.state.isSplitOffPending = true;
+        return false;
+      }
     }
 
     const isVfoASelected = await this.sendAndWaitOk(this.cmdMaker.makeSwitchVfoA());
@@ -2138,6 +2192,15 @@ export default class TransceiverIcomController extends TransceiverSerialControll
    */
   private isSameRxFreq(recvData: string): boolean {
     return recvData.length === 22 && TransceiverIcomRecvParser.parseFreq(recvData) === this.state.getRecvRxFreqHz();
+  }
+
+  /**
+   * 無線機がSATELLITEかを取得する（無線機側で変更された場合など、RSTの状態と異なることがあるため）
+   * @returns 取得できなかった場合はfalse
+   */
+  private async fetchIsRadioSatelliteMode(): Promise<boolean> {
+    const res = await this.sendAndSyncRecv(this.cmdMaker.makeGetSatelliteMode(), "GET_SATELLITE_MODE");
+    return res.substring(8, 12) === "165a" && TransceiverIcomRecvParser.parseSatelliteMode(res);
   }
 
   /**

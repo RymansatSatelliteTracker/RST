@@ -271,6 +271,46 @@ describe("TransceiverIcomController SPLIT：モードの切り替え", () => {
     expect(ctx.sim.isSplit).toBe(false);
   });
 
+  it.each([
+    ["受信中", false],
+    ["送信中", true],
+  ])(
+    "無線機がSATELLITEのまま%sに接続した場合は、受信中にSATELLITE、SPLITの順にOffにし、SATELLITEにできること",
+    async (_name, isTransmitting) => {
+      ctx = createIcomContext({ transceiverId: Constant.Transceiver.TransceiverId.ICOM_IC9700 });
+      ctx.sim.isSatelliteMode = true;
+      ctx.sim.isSplit = true;
+      ctx.sim.isTransmitting = isTransmitting;
+
+      await ctx.controller.start();
+      if (isTransmitting) {
+        await runOneCycle(ctx);
+        expect(ctx.sentBodies()).not.toContain("165a00");
+        expect(ctx.sim.isSatelliteMode).toBe(true);
+        ctx.sim.isTransmitting = false;
+        await runOneCycle(ctx);
+      }
+      expect(ctx.sim.isSatelliteMode).toBe(false);
+      expect(ctx.sim.isSplit).toBe(false);
+
+      expect(await ctx.controller.setSatelliteMode(SATELLITE)).toBe(true);
+      expect(ctx.sim.isSatelliteMode).toBe(true);
+    }
+  );
+
+  it("SATELLITEのまま接続し、SATELLITEをOffにできない場合は保留し、定期処理で再試行すること", async () => {
+    ctx = createIcomContext({ transceiverId: Constant.Transceiver.TransceiverId.ICOM_IC9700 });
+    ctx.sim.isSatelliteMode = true;
+    ctx.sim.override = (body) => (body[0] === 0x16 && body[2] === 0x00 ? [ctx.sim.ng()] : undefined);
+
+    await ctx.controller.start();
+    expect(ctx.sim.isSatelliteMode).toBe(true);
+
+    ctx.sim.override = null;
+    await runOneCycle(ctx);
+    expect(ctx.sim.isSatelliteMode).toBe(false);
+  });
+
   it("無線機の電源がOffのまま接続した場合は、切断せず、無線機から受信した後にSPLITをOffにすること", async () => {
     ctx = createIcomContext({ transceiverId: Constant.Transceiver.TransceiverId.ICOM_IC9700 });
     ctx.sim.isSplit = true;
@@ -717,6 +757,77 @@ describe("TransceiverIcomController SPLIT：Auto On / Auto Off", () => {
 
     expect(ctx.sentBodies()).toEqual([TX_STATUS, TX_STATUS, VFO_B, "164200", VFO_A]);
     expect(ctx.sim.toneB).toBe("0");
+  });
+
+  it("autoOff：送信中にSPLITからOffにした後の場合は、何も書き込まず、受信に戻った後に、VFO BのトーンとSPLITをOffにすること", async () => {
+    await startSplit();
+    await ctx.controller.initAutoOn(435200000, 435100000, "FM", "FM", 67);
+    ctx.sim.isTransmitting = true;
+    await ctx.controller.setSatelliteMode(UNSET);
+    clear();
+
+    await ctx.controller.autoOff();
+    await runOneCycle(ctx);
+    expect(ctx.sentBodies().length).toBeGreaterThan(0);
+    expect(ctx.sentBodies().every((body) => body === TX_STATUS)).toBe(true);
+    expect(ctx.sim.toneB).toBe("000670");
+
+    ctx.sim.isTransmitting = false;
+    await runOneCycle(ctx);
+    expect(ctx.sim.toneB).toBe("0");
+    expect(ctx.sim.isSplit).toBe(false);
+    expect(ctx.sim.isVfoA).toBe(true);
+  });
+
+  it("autoOff：SPLITのOffとトーンのOffを保留したまま、SPLITに戻した場合は、定期処理でトーンをOffにすること", async () => {
+    await startSplit();
+    await ctx.controller.initAutoOn(435200000, 435100000, "FM", "FM", 67);
+    ctx.sim.isTransmitting = true;
+    await ctx.controller.setSatelliteMode(UNSET);
+    await ctx.controller.autoOff();
+    ctx.sim.isTransmitting = false;
+
+    expect(await ctx.controller.setSatelliteMode(SPLIT)).toBe(true);
+    await runOneCycle(ctx);
+
+    expect(ctx.sim.toneB).toBe("0");
+    expect(ctx.sim.isSplit).toBe(true);
+  });
+
+  it.each([
+    ["受信中", false],
+    ["送信中", true],
+  ])(
+    "autoOff：%sに、続けてSPLITをOffにした場合も、受信中にVFO BのトーンをOffにすること",
+    async (_name, isTransmitting) => {
+      await startSplit();
+      await ctx.controller.initAutoOn(435200000, 435100000, "FM", "FM", 67);
+      ctx.sim.isTransmitting = isTransmitting;
+
+      await ctx.controller.autoOff();
+      await ctx.controller.setSatelliteMode(UNSET);
+      expect(ctx.sim.toneB).toBe(isTransmitting ? "000670" : "0");
+
+      ctx.sim.isTransmitting = false;
+      await runOneCycle(ctx);
+      expect(ctx.sim.toneB).toBe("0");
+      expect(ctx.sim.isSplit).toBe(false);
+    }
+  );
+
+  it("IC-9100：間引いたTx周波数は、Txの運用モードを変更したときに送信すること", async () => {
+    await startSplit("IC-9100");
+    await ctx.controller.setMode({ uplinkHz: null, uplinkMode: "FM" });
+    await ctx.controller.setFreq({ uplinkHz: 435200000, uplinkMode: "" });
+    await runOneCycle(ctx);
+    await ctx.controller.setFreq({ uplinkHz: 435200499, uplinkMode: "" });
+    await runOneCycle(ctx);
+    expect(ctx.sim.mainVfoB.freqHz).toBe(435200000);
+
+    await ctx.controller.setMode({ uplinkHz: null, uplinkMode: "USB" });
+    await runOneCycle(ctx);
+
+    expect(ctx.sim.mainVfoB).toEqual({ freqHz: 435200499, mode: "01", dataMode: "00" });
   });
 
   it("autoOff：送信中の場合は、受信に戻った後の定期処理で、トーンをOffにすること", async () => {

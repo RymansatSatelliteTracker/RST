@@ -58,6 +58,8 @@ export default class Constant {
     static readonly NOTICE_INFO = "NOTICE_INFO";
     static readonly NOTICE_ERR = "NOTICE_ERR";
     static readonly NOTICE_CONFIRM = "NOTICE_CONFIRM";
+    // 無線機設定の画面が開かれた（無線機との接続を切断する）
+    static readonly TRANSCEIVER_SETTING_OPENED = "TRANSCEIVER_SETTING_OPENED";
   };
 
   /**

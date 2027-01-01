@@ -81,6 +81,15 @@ export default class TransceiverModeCoordinator {
   /** ドップラーシフト自動追尾インターバル（ミリ秒） */
   private _autoTrackingIntervalMsec = 1000;
 
+  /**
+   * Autoモードを開始し、まだ停止処理を行っていないか
+   * MEMO: 衛星の切り替えや無線機設定の画面では、先にautoStoreがOffに変更されるため、停止処理の要否を別に判定する
+   */
+  private isAutoStarted = false;
+
+  /** 実行中のAutoモードの停止処理 */
+  private stopPromise: Promise<void> | null = null;
+
   /** アクティブ衛星のNoradId */
   private _currentNoradId = "";
 
@@ -164,6 +173,9 @@ export default class TransceiverModeCoordinator {
    * @returns {Promise<boolean>} 成功した場合はtrue
    */
   public async startAutoMode(options: StartAutoModeOptions = {}): Promise<boolean> {
+    // 停止処理の途中の場合は、開始後に周波数の復元などが行われないよう、完了を待つ
+    await this.stopPromise;
+
     // Autoモード開始の事前条件をチェック
     if (!(await this.validateAutoModeStart())) {
       return false;
@@ -233,6 +245,8 @@ export default class TransceiverModeCoordinator {
       this.state.rxOpeMode.value,
       transceiverSetting.toneHz
     );
+
+    this.isAutoStarted = true;
 
     // 更新インターバルごとに周波数を更新するタイマを開始する
     void this.onStartUpdateFreqInterval(this._autoTrackingIntervalMsec);
@@ -368,18 +382,29 @@ export default class TransceiverModeCoordinator {
 
   /**
    * Autoモードを停止する
+   * @param isWaitUpdateFreq 実行中の周波数更新の完了を待つか（無線機との接続を続けて切断する場合など、待たずに進めるときはfalseを指定する）
    */
-  public async stopAutoMode(): Promise<void> {
+  public async stopAutoMode(isWaitUpdateFreq: boolean = true): Promise<void> {
     // AutoOnでない場合は何もしない
-    if (!this.autoStore.tranceiverAuto) {
+    if (!this.autoStore.tranceiverAuto && !this.isAutoStarted) {
       return;
     }
+    this.isAutoStarted = false;
 
+    const promise = this.execStopAutoMode(isWaitUpdateFreq);
+    this.stopPromise = promise.catch(() => {});
+    await promise;
+  }
+
+  /**
+   * Autoモードを停止する（実行部）
+   */
+  private async execStopAutoMode(isWaitUpdateFreq: boolean): Promise<void> {
     // Auto終了をメイン側に連携する
     await ApiTransceiver.transceiverAutoOff();
 
     // Autoモードの周波数更新を停止する
-    await this.stopUpdateFreq();
+    await this.stopUpdateFreq(isWaitUpdateFreq);
 
     // Autoモード移行前の周波数を復元する
     this.restoreSavedFreq();
@@ -387,8 +412,9 @@ export default class TransceiverModeCoordinator {
 
   /**
    * Autoモードの周波数更新タイマを停止する
+   * @param isWait 実行中の周波数更新の完了を待つか
    */
-  public async stopUpdateFreq(): Promise<boolean> {
+  public async stopUpdateFreq(isWait: boolean = true): Promise<boolean> {
     if (!this.timerId) {
       return false;
     }
@@ -397,7 +423,9 @@ export default class TransceiverModeCoordinator {
     this.timerId = null;
 
     // 本メソッド呼び出し後に周波数更新が動かないことを保証するため、周波数更新のインターバルと同じ時間だけ待機する
-    await CommonUtil.sleep(this._autoTrackingIntervalMsec);
+    if (isWait) {
+      await CommonUtil.sleep(this._autoTrackingIntervalMsec);
+    }
 
     return true;
   }

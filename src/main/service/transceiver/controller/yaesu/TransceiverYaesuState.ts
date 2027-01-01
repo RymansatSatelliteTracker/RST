@@ -189,6 +189,11 @@ export default class TransceiverYaesuState {
     this.reqSeq.txMode += 1;
     this.currentTxMode = mode;
     this.isReqTxModeUpdate = true;
+    // 間引いて送信していないTx周波数がある場合は、送信し直す
+    if (this.reqTxFreqHz && this.lastSentTxFreqHz && this.reqTxFreqHz !== this.lastSentTxFreqHz) {
+      this.reqSeq.txFreq += 1;
+      this.isReqTxFreqUpdate = true;
+    }
     this.lastSentTxFreqHz = 0;
   }
 

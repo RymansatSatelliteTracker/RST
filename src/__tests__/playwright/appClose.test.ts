@@ -4,6 +4,9 @@ import { expect, test } from "./fixtures";
 const EXIT_TIMEOUT_MS = 10000;
 
 test("ウィンドウを閉じると、終了処理の後にアプリが終了すること", async ({ electronApp, page }) => {
+  // macOSは、ウィンドウを閉じてもアプリを終了しない仕様のため、対象外とする（main.ts の window-all-closed）
+  test.skip(process.platform === "darwin", "macOSは、ウィンドウを閉じてもアプリを終了しない");
+
   await page.waitForLoadState("domcontentloaded");
   const child = electronApp.process();
   const exited = new Promise<number | null>((resolve) => child.once("exit", (code) => resolve(code)));

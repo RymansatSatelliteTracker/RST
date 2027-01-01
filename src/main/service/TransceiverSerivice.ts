@@ -181,8 +181,12 @@ export default class TransceiverService {
       return;
     }
 
-    this.controller?.unsetCallback();
-    await this.controller?.stop();
+    // memo: 停止時の処理（SPLITのOffなど）は、無線機の応答の受信にコールバックの設定が必要なため、コールバックの解除は停止の後に行う
+    try {
+      await this.controller?.stop();
+    } finally {
+      this.controller?.unsetCallback();
+    }
   }
 
   /**

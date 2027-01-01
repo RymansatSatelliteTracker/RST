@@ -159,6 +159,24 @@ describe("TransceiverYaesuState.isRxUpdate / isTxUpdate", () => {
 });
 
 describe("TransceiverYaesuState Tx周波数の送信間引き", () => {
+  it.each([
+    ["間引いて送信していないTx周波数がある場合は、送信し直す", 145900499, true],
+    ["送信済みの場合は、送信し直さない", 145900000, false],
+  ])("Txの運用モードの変更時、%sこと", (_name, freqHz, expected) => {
+    const state = new TransceiverYaesuState();
+    state.setReqTxMode("FM");
+    state.setReqTxFreqHz(145900000);
+    state.markTxFreqSent(145900000);
+    state.skipTxFreq();
+    state.setReqTxFreqHz(freqHz);
+    state.skipTxFreq();
+
+    state.setReqTxMode("USB");
+
+    expect(state.isReqTxFreqUpdate).toBe(expected);
+    expect(state.shouldSendTxFreq(50)).toBe(true);
+  });
+
   it("前回送信値が未設定の場合は、送信が必要と判定すること", () => {
     const state = new TransceiverYaesuState();
     state.setReqTxFreqHz(145900000);

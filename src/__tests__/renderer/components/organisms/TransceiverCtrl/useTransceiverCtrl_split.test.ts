@@ -155,6 +155,54 @@ describe("useTransceiverCtrl（SPLIT）", () => {
   /** 周期処理を1回進める */
   const tick = () => vi.advanceTimersByTimeAsync(1000);
 
+  describe("無線機設定の画面が開かれた場合", () => {
+    /** 無線機設定の画面が開かれたことを通知する（emitはモックしているため、登録されたハンドラを直接呼ぶ） */
+    const openSetting = () => {
+      const waits: Promise<void>[] = [];
+      emitter.all.get(Constant.GlobalEvent.TRANSCEIVER_SETTING_OPENED)?.forEach((handler) => handler(waits as never));
+      return Promise.all(waits);
+    };
+
+    it.each([SPLIT, SATELLITE])("%sの場合は、画面と無線機のモードをOffにすること", async (mode) => {
+      setting = { ...setting, splitMode: false };
+      const ctrl = await mountCtrl();
+      await ctrl.changeSatelliteMode(mode);
+      await flush();
+      setSatelliteModeSpy.mockClear();
+
+      await openSetting();
+
+      expect(ctrl.satelliteMode.value).toBe(UNSET);
+      expect(setSatelliteModeSpy).toHaveBeenCalledWith(UNSET);
+      expect(autoOffSpy).not.toHaveBeenCalled();
+      expect(emitSpy).not.toHaveBeenCalled();
+    });
+
+    it("Auto On中の場合は、周波数更新の完了を待たずに、Autoの停止、モードのOffの順に、1回ずつ行うこと", async () => {
+      const ctrl = await mountCtrl();
+      await startAuto(ctrl);
+      setSatelliteModeSpy.mockClear();
+
+      // 無線機設定の画面と同様に、先にAutoの状態をOffにする（タイマを進めずに完了すること）
+      useStoreAutoState().tranceiverAuto = false;
+      await openSetting();
+      await ctrl.stopAutoMode();
+
+      expect(autoOffSpy).toHaveBeenCalledTimes(1);
+      expect(setSatelliteModeSpy).toHaveBeenCalledWith(UNSET);
+      expect(autoOffSpy.mock.invocationCallOrder[0]).toBeLessThan(setSatelliteModeSpy.mock.invocationCallOrder[0]);
+      expect(ctrl.satelliteMode.value).toBe(UNSET);
+    });
+
+    it("アンマウント後は、通知を受け取らないこと", async () => {
+      await mountCtrl();
+      app?.unmount();
+      app = null;
+
+      expect(emitter.all.get(Constant.GlobalEvent.TRANSCEIVER_SETTING_OPENED) ?? []).toHaveLength(0);
+    });
+  });
+
   describe("Auto Off", () => {
     it("SPLITでは、RxとTxの周波数・運用モードを別々に設定でき、それぞれ無線機へ送信されること", async () => {
       const ctrl = await mountCtrl();
@@ -366,14 +414,18 @@ describe("useTransceiverCtrl（SPLIT）", () => {
       );
     });
 
-    it("Auto On中の衛星変更でSPLITを設定できない場合、AutoをOffにすること", async () => {
-      setting.satelliteMode = true;
-      setting.splitMode = false;
+    it.each([
+      ["SPLIT", SPLIT],
+      ["SATELLITE", SATELLITE],
+    ])("Auto On中の衛星設定の変更で%sを設定できない場合、AutoをOffにすること", async (_name, newMode) => {
+      const isSplit = newMode === SPLIT;
+      setting.satelliteMode = isSplit;
+      setting.splitMode = !isSplit;
       const ctrl = await mountCtrl();
       await startAuto(ctrl);
-      setSatelliteModeSpy.mockImplementation((mode) => Promise.resolve(mode !== SPLIT));
+      setSatelliteModeSpy.mockImplementation((mode) => Promise.resolve(mode !== newMode));
 
-      setting = { ...setting, satelliteMode: false, splitMode: true };
+      setting = { ...setting, satelliteMode: !isSplit, splitMode: isSplit };
       const promise = onChangeSat();
       await vi.advanceTimersByTimeAsync(3000);
       await promise;

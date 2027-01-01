@@ -25,7 +25,7 @@ import { useStoreAutoState } from "@/renderer/store/useStoreAutoState.js";
 import AppRendererLogger from "@/renderer/util/AppRendererLogger.js";
 import emitter from "@/renderer/util/EventBus.js";
 import type { Ref } from "vue";
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 
 /**
  * 無線機を制御する
@@ -257,9 +257,8 @@ const useTransceiverCtrl = (currentDate: Ref<Date>) => {
     if (autoStore.tranceiverAuto) {
       const isStarted = await startAutoMode(isSatChanged);
 
-      // SPLITを設定できず開始できなかった場合は、追尾が止まったままAuto Onの表示が残らないよう、AutoをOffにする
-      const { splitMode } = ActiveSatServiceHub.getInstance().getActiveSatTransceiverSetting();
-      if (!isStarted && splitMode) {
+      // 開始できなかった場合（SPLIT、SATELLITEを設定できないなど）は、追尾が止まったままAuto Onの表示が残らないよう、AutoをOffにする
+      if (!isStarted) {
         await stopAutoMode();
         autoStore.tranceiverAuto = false;
       }
@@ -303,12 +302,13 @@ const useTransceiverCtrl = (currentDate: Ref<Date>) => {
 
   /**
    * Autoモードを停止する（Beacon中の場合は先にBeaconを停止する）
+   * @param isWaitUpdateFreq 実行中の周波数更新の完了を待つか
    */
-  async function stopAutoMode() {
+  async function stopAutoMode(isWaitUpdateFreq: boolean = true) {
     if (isBeaconMode.value) {
       await beaconCoordinator.stop({ restartTracking: false });
     }
-    return coordinator.stopAutoMode();
+    return coordinator.stopAutoMode(isWaitUpdateFreq);
   }
 
   /**
@@ -774,6 +774,34 @@ const useTransceiverCtrl = (currentDate: Ref<Date>) => {
         ` 基準周波数:${getBaseFreqSum()}=${rxBaseFreq.value}+${txBaseFreq.value}`
     );
   }
+
+  /**
+   * 無線機設定の画面が開かれた場合に、Autoを停止し、サテライトモードをOffに戻す（Beacon中の場合はBeaconも停止する）
+   * MEMO: 無線機設定の画面を開くと無線機との接続が切断され、再接続後の無線機はOffになるため
+   */
+  async function resetForTransceiverSetting(): Promise<void> {
+    // トーンは、SATELLITE、SPLITで使用したバンド、VFOに設定されているため、モードをOffにする前にAutoを停止する
+    await stopAutoMode(false);
+
+    if (satelliteMode.value === Constant.Transceiver.SatelliteMode.UNSET) {
+      return;
+    }
+    await changeSatelliteMode(Constant.Transceiver.SatelliteMode.UNSET);
+    // 無線機への設定が終わるまで、切断を待たせる（satelliteModeのwatchでも設定されるが、完了を待てないため）
+    await ApiTransceiver.setSatelliteMode(Constant.Transceiver.SatelliteMode.UNSET);
+  }
+
+  /**
+   * 無線機設定の画面が開かれた場合のイベントハンドラ
+   * @param waits 無線機との切断の前に、完了を待つ処理の追加先
+   */
+  function onTransceiverSettingOpened(waits: Promise<void>[]): void {
+    waits.push(resetForTransceiverSetting());
+  }
+  emitter.on(Constant.GlobalEvent.TRANSCEIVER_SETTING_OPENED, onTransceiverSettingOpened);
+  onUnmounted(() => {
+    emitter.off(Constant.GlobalEvent.TRANSCEIVER_SETTING_OPENED, onTransceiverSettingOpened);
+  });
 
   onMounted(async () => {
     // 無線機の設定を初期化する

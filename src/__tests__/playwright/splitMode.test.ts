@@ -64,4 +64,16 @@ test.describe("SPLITモード（Auto OFF）", () => {
     await expect(satelliteModeBtn(page)).not.toHaveClass(BTN_ON);
     await expect.poll(async () => (await rxFreq.textContent()) === (await txFreq.textContent())).toBe(true);
   });
+
+  test("SPLITのまま無線機設定の画面を開くと、Offに戻る", async ({ page }) => {
+    await satelliteModeBtn(page).click();
+    await satelliteModeBtn(page).click();
+    await expect(satelliteModeBtn(page)).toHaveText(/^\s*SPLIT/);
+
+    // 無線機設定のアイコン（左から2番目）
+    await page.locator(".menu__item").nth(1).click();
+    await expect(page.locator(".dialog_box")).toBeVisible();
+
+    await expect(satelliteModeBtn(page)).not.toHaveClass(BTN_ON);
+  });
 });
