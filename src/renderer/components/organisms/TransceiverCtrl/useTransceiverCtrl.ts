@@ -391,31 +391,35 @@ const useTransceiverCtrl = (currentDate: Ref<Date>) => {
 
   /**
    * 画面で選択したサテライトモードを無線機に設定する
-   * SPLITを設定できなかった場合（非対応機種など）は、画面のモードをOffに戻して通知する
+   * SPLIT、SATELLITEを設定できなかった場合（非対応機種、送信中など）は、画面のモードをOffに戻して通知する
    */
   async function sendSatelliteMode(newMode: SatelliteModeType): Promise<void> {
-    const isSplit = newMode === Constant.Transceiver.SatelliteMode.SPLIT;
+    const isOff = newMode === Constant.Transceiver.SatelliteMode.UNSET;
 
-    // Auto開始処理中のSPLITは、TransceiverModeCoordinatorが設定と失敗時の処理を行う（失敗の通知が重複しないようにする）
-    if (isSplit && coordinator.isRecvProcSkip) {
+    // Auto開始処理中のSPLIT、SATELLITEは、TransceiverModeCoordinatorが設定と失敗時の処理を行う（失敗の通知が重複しないようにする）
+    if (!isOff && coordinator.isRecvProcSkip) {
       return;
     }
 
     const result = await ApiTransceiver.setSatelliteMode(newMode);
-    if (result || !isSplit) {
+    if (result || isOff) {
       return;
     }
     // 無線機に設定できていないため、Rxは通知されない
     isTxAlignPending = false;
 
-    // 無線機が未接続の場合は、SATELLITEと同じく画面の選択のみ変更できるようにする
+    // 無線機が未接続の場合は、画面の選択のみ変更できるようにする
     const isReady = await ApiTransceiver.isReady();
     if (!isReady.status || satelliteMode.value !== newMode) {
       return;
     }
 
     satelliteMode.value = Constant.Transceiver.SatelliteMode.UNSET;
-    emitter.emit(Constant.GlobalEvent.NOTICE_ERR, I18nUtil.getMsg(I18nMsgs.TRANSCEIVER_SPLIT_FAILED));
+    const isSplit = newMode === Constant.Transceiver.SatelliteMode.SPLIT;
+    emitter.emit(
+      Constant.GlobalEvent.NOTICE_ERR,
+      I18nUtil.getMsg(isSplit ? I18nMsgs.TRANSCEIVER_SPLIT_FAILED : I18nMsgs.TRANSCEIVER_SATELLITE_FAILED)
+    );
   }
 
   /**

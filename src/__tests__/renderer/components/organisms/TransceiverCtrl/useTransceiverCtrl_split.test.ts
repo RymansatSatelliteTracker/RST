@@ -203,6 +203,21 @@ describe("useTransceiverCtrl（SPLIT）", () => {
       );
     });
 
+    it("無線機をSATELLITEに設定できなかった場合（SPLITで送信中など）は、Offに戻して通知すること", async () => {
+      const ctrl = await mountCtrl();
+      setSatelliteModeSpy.mockImplementation((mode) => Promise.resolve(mode !== SATELLITE));
+
+      await ctrl.changeSatelliteMode(SATELLITE);
+      await flush();
+
+      expect(ctrl.satelliteMode.value).toBe(UNSET);
+      expect(setSatelliteModeSpy.mock.calls).toEqual([[SATELLITE], [UNSET]]);
+      expect(emitSpy).toHaveBeenCalledExactlyOnceWith(
+        Constant.GlobalEvent.NOTICE_ERR,
+        I18nMsgs.TRANSCEIVER_SATELLITE_FAILED.ja
+      );
+    });
+
     it("無線機が未接続の場合は、SPLITのままとし、通知しないこと", async () => {
       isReady = false;
       const ctrl = await mountCtrl();
@@ -319,6 +334,22 @@ describe("useTransceiverCtrl（SPLIT）", () => {
       expect(emitSpy).toHaveBeenCalledExactlyOnceWith(
         Constant.GlobalEvent.NOTICE_ERR,
         I18nMsgs.TRANSCEIVER_SPLIT_FAILED.ja
+      );
+    });
+
+    it("SATELLITEを設定できない場合（SPLITで送信中など）、Offに戻して1回だけ通知し、Autoを開始しないこと", async () => {
+      Object.assign(setting, { satelliteMode: true, splitMode: false });
+      const ctrl = await mountCtrl();
+      setSatelliteModeSpy.mockImplementation((mode) => Promise.resolve(mode !== SATELLITE));
+
+      expect(await startAuto(ctrl)).toBe(false);
+
+      expect(ctrl.satelliteMode.value).toBe(UNSET);
+      expect(setSatelliteModeSpy.mock.calls).toEqual([[SATELLITE], [UNSET]]);
+      expect(initAutoOnSpy).not.toHaveBeenCalled();
+      expect(emitSpy).toHaveBeenCalledExactlyOnceWith(
+        Constant.GlobalEvent.NOTICE_ERR,
+        I18nMsgs.TRANSCEIVER_SATELLITE_FAILED.ja
       );
     });
 

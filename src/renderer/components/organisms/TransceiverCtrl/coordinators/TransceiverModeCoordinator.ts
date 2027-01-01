@@ -326,10 +326,14 @@ export default class TransceiverModeCoordinator {
     //       ここで明示的、同期的にサテライトモードを設定する。
     const result = await ApiTransceiver.setSatelliteMode(newMode);
 
-    // SPLITを設定できなかった場合（非対応機種など）は、画面のモードをOffに戻して通知する
-    if (!result && newMode === Constant.Transceiver.SatelliteMode.SPLIT) {
+    // SPLIT、SATELLITEを設定できなかった場合（非対応機種、送信中など）は、画面のモードをOffに戻して通知する
+    if (!result && newMode !== Constant.Transceiver.SatelliteMode.UNSET) {
       this.state.satelliteMode.value = Constant.Transceiver.SatelliteMode.UNSET;
-      return this.emitNoticeAndFail(Constant.GlobalEvent.NOTICE_ERR, I18nMsgs.TRANSCEIVER_SPLIT_FAILED);
+      const isSplit = newMode === Constant.Transceiver.SatelliteMode.SPLIT;
+      return this.emitNoticeAndFail(
+        Constant.GlobalEvent.NOTICE_ERR,
+        isSplit ? I18nMsgs.TRANSCEIVER_SPLIT_FAILED : I18nMsgs.TRANSCEIVER_SATELLITE_FAILED
+      );
     }
 
     return result;

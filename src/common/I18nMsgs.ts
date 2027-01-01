@@ -243,6 +243,10 @@ export default class I18nMsgs {
     en: "The radio VFO was restored. Frequency control has resumed.",
     ja: "無線機のVFOが元に戻ったため、周波数の設定を再開しました",
   };
+  public static readonly TRANSCEIVER_SATELLITE_FAILED: I18nMsgItem = {
+    en: "Failed to set the radio to SATELLITE. Please check the radio status, such as whether it is transmitting.",
+    ja: "無線機をSATELLITEに設定できませんでした。送信中でないかなど、無線機の状態を確認してください",
+  };
   public static readonly TRANSCEIVER_SPLIT_FAILED: I18nMsgItem = {
     en: "Failed to set the radio to SPLIT. Please check that the radio supports SPLIT and its status.",
     ja: "無線機をSPLITに設定できませんでした。SPLITに対応した機種か、無線機の状態を確認してください",

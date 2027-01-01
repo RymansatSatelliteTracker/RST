@@ -334,6 +334,8 @@ describe("TransceiverModeCoordinator.startAutoMode", () => {
     it("サテライトモードの設定に失敗した場合も、スキップが解除されること", async () => {
       const coordinator = createCoordinator();
       const { setSatelliteModeSpy, initAutoOnSpy } = setupMocks();
+      vi.spyOn(I18nUtil, "getMsg").mockReturnValue("設定失敗");
+      const emitSpy = vi.spyOn(emitter, "emit");
       setSatelliteModeSpy.mockImplementation(() => {
         expect(coordinator.isRecvProcSkip).toBe(true);
         return Promise.resolve(false);
@@ -341,6 +343,7 @@ describe("TransceiverModeCoordinator.startAutoMode", () => {
 
       expect(await coordinator.startAutoMode()).toBe(false);
 
+      expect(emitSpy).toHaveBeenCalledWith(Constant.GlobalEvent.NOTICE_ERR, "設定失敗");
       expect(initAutoOnSpy).not.toHaveBeenCalled();
       expect(coordinator.isRecvProcSkip).toBe(false);
     });

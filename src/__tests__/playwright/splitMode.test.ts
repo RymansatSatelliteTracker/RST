@@ -21,6 +21,8 @@ const selectOption = async (page: Page, testId: string, optionName: string): Pro
   await page.getByTestId(testId).click();
   await page.getByRole("option", { name: optionName, exact: true }).click();
   await expect(page.getByTestId(testId).locator(".v-select__selection")).toHaveText(optionName);
+  // 閉じる途中の一覧が残っていると、続けて別のセレクトボックスを開いたときに、同じ名前の選択肢が重複するため
+  await expect(page.getByRole("option")).toHaveCount(0);
 };
 
 test.describe("SPLITモード（Auto OFF）", () => {
