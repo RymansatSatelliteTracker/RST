@@ -14,8 +14,8 @@ import {
 } from "@/main/service/transceiver/controller/TransceiverIcomSplitSpec.js";
 import TransceiverIcomState from "@/main/service/transceiver/controller/TransceiverIcomState.js";
 import TransceiverLock from "@/main/service/transceiver/controller/TransceiverLock.js";
-import TransceiverWaitTimer from "@/main/service/transceiver/controller/TransceiverWaitTimer.js";
 import TransceiverSerialControllerBase from "@/main/service/transceiver/controller/TransceiverSerialControllerBase.js";
+import TransceiverWaitTimer from "@/main/service/transceiver/controller/TransceiverWaitTimer.js";
 import AppMainLogger from "@/main/util/AppMainLogger.js";
 
 // 受信タイムアウト（秒）（起動時）
@@ -1101,6 +1101,13 @@ export default class TransceiverIcomController extends TransceiverSerialControll
     // コマンド部により処理を切り替え
     const cmd = trimedData.substring(8, 10);
 
+    // SPLITモードでは、受信に戻ったときに、無線機から送信前と同じRx周波数が通知される。
+    // ダイヤル操作とみなすと、送信中に進んだドップラーシフトの分だけ、画面側の基準周波数がずれるため、値が変わらない通知は無視する
+    if (this.state.isSplitMode && cmd === "00" && this.isSameRxFreq(trimedData)) {
+      AppMainLogger.debug(`Rx周波数が変わらないトランシーブのデータのため、反映しません。`);
+      return;
+    }
+
     // SPLITモードの場合は、トランシーブのデータがRx（メインバンドのVFO A）のものであることを確認する
     if (this.state.isSplitMode && (cmd === "00" || cmd === "01") && !(await this.isSplitRxTransceive())) {
       return;
@@ -1167,14 +1174,24 @@ export default class TransceiverIcomController extends TransceiverSerialControll
         return;
 
       // 運用モードの設定（01:トランシーブ）
-      case "01":
+      case "01": {
         if (trimedData.length !== 16) {
           return;
         }
 
         // 無線機から受信した運用モードデータを処理する
         AppMainLogger.debug(`${comId}：トランシーブ受信 運用モード（01）`);
+        const { currentRxOpeMode: prevOpeMode, currentRxDataMode: prevDataMode } = this.state;
         await this.procRecvOpeMode(comId, trimedData);
+
+        // SPLITモードで、受信に戻ったときに通知される、送信前と同じ運用モードは、無線機側の操作とみなさない
+        if (
+          this.state.isSplitMode &&
+          this.state.currentRxOpeMode === prevOpeMode &&
+          this.state.currentRxDataMode === prevDataMode
+        ) {
+          return;
+        }
 
         res.data = false;
         this.isDopplerShiftWaitingCallback(res);
@@ -1184,6 +1201,7 @@ export default class TransceiverIcomController extends TransceiverSerialControll
         //       意図したバンドのモード設定操作が困難となることを防止するため、一時停止が必要
         this.waitTimer.start(Constant.Transceiver.TRANSCEIVE_MODE_WAIT_MS);
         return;
+      }
       // 運用モードの設定（04:要求に対する応答）
       case "04":
         if (trimedData.length !== 16) {
@@ -2078,6 +2096,13 @@ export default class TransceiverIcomController extends TransceiverSerialControll
       this.state.isRecvRxFreqUpdate = true;
     }
     return isTransmitting === false;
+  }
+
+  /**
+   * 受信したトランシーブの周波数が、最後に設定、または取得したRx周波数と同じかを返す
+   */
+  private isSameRxFreq(recvData: string): boolean {
+    return recvData.length === 22 && TransceiverIcomRecvParser.parseFreq(recvData) === this.state.getRecvRxFreqHz();
   }
 
   /**

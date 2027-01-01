@@ -444,6 +444,61 @@ describe("TransceiverIcomController SPLIT：無線機側の操作", () => {
     expect(ctx.waitCb).not.toHaveBeenCalled();
   });
 
+  it("受信に戻ったときに届く、送信前と同じRxの通知は、ダイヤル操作とみなさず、保留中の最新のRxを次の周期に送信すること", async () => {
+    await startSplit();
+    await ctx.controller.setFreq({ downlinkHz: 435100000, downlinkMode: "" });
+    await runOneCycle(ctx);
+    // 送信中も、画面側ではドップラーシフト補正が進む
+    ctx.sim.isTransmitting = true;
+    await ctx.controller.setFreq({ downlinkHz: 435099400, downlinkMode: "" });
+    await runOneCycle(ctx);
+    ctx.freqCb.mockClear();
+    ctx.modeCb.mockClear();
+    ctx.waitCb.mockClear();
+
+    ctx.sim.isTransmitting = false;
+    await ctx.serial().emitRecv(ctx.sim.transceiveModeFrame(ctx.sim.main.mode));
+    await ctx.serial().emitRecv(ctx.sim.transceiveFreqFrame(435100000));
+    await settle();
+
+    expect(ctx.freqCb).not.toHaveBeenCalled();
+    expect(ctx.modeCb).not.toHaveBeenCalled();
+    expect(ctx.waitCb.mock.calls.filter(([res]) => res.data === true)).toEqual([]);
+
+    await runOneCycle(ctx);
+    expect(ctx.sim.main.freqHz).toBe(435099400);
+  });
+
+  it("ダイヤルで動かした後、元のRxに戻した場合は、どちらも操作として通知すること", async () => {
+    await startSplit();
+    await ctx.controller.setFreq({ downlinkHz: 435100000, downlinkMode: "" });
+    await runOneCycle(ctx);
+    ctx.freqCb.mockClear();
+
+    await ctx.serial().emitRecv(ctx.sim.transceiveFreqFrame(435101000));
+    await settle();
+    await ctx.serial().emitRecv(ctx.sim.transceiveFreqFrame(435100000));
+    await settle();
+
+    expect(freqData()).toEqual([
+      { downlinkHz: 435101000, downlinkMode: "" },
+      { downlinkHz: 435100000, downlinkMode: "" },
+    ]);
+  });
+
+  it("運用モードが同じでも、データモードが変わった場合は、操作とみなして送信を一時停止すること", async () => {
+    await startSplit();
+    ctx.sim.main.dataMode = "01";
+
+    await ctx.serial().emitRecv(ctx.sim.transceiveModeFrame(ctx.sim.main.mode));
+    await settle();
+
+    clear();
+    await ctx.controller.setFreq({ downlinkHz: 435100000, downlinkMode: "" });
+    await runOneCycle(ctx);
+    expect(ctx.sentBodies()).toEqual([]);
+  });
+
   it("送信状態を確認できない場合は通知せず、次の周期でRxを読み取り直すこと", async () => {
     await startSplit();
     ctx.sim.main.freqHz = 435150000;
