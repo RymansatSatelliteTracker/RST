@@ -1,3 +1,4 @@
+import Constant from "@/common/Constant.js";
 import TransceiverYaesuState from "@/main/service/transceiver/controller/yaesu/TransceiverYaesuState.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -158,6 +159,24 @@ describe("TransceiverYaesuState.isRxUpdate / isTxUpdate", () => {
 });
 
 describe("TransceiverYaesuState Tx周波数の送信間引き", () => {
+  it.each([
+    ["間引いて送信していないTx周波数がある場合は、送信し直す", 145900499, true],
+    ["送信済みの場合は、送信し直さない", 145900000, false],
+  ])("Txの運用モードの変更時、%sこと", (_name, freqHz, expected) => {
+    const state = new TransceiverYaesuState();
+    state.setReqTxMode("FM");
+    state.setReqTxFreqHz(145900000);
+    state.markTxFreqSent(145900000);
+    state.skipTxFreq();
+    state.setReqTxFreqHz(freqHz);
+    state.skipTxFreq();
+
+    state.setReqTxMode("USB");
+
+    expect(state.isReqTxFreqUpdate).toBe(expected);
+    expect(state.shouldSendTxFreq(50)).toBe(true);
+  });
+
   it("前回送信値が未設定の場合は、送信が必要と判定すること", () => {
     const state = new TransceiverYaesuState();
     state.setReqTxFreqHz(145900000);
@@ -304,10 +323,25 @@ describe("TransceiverYaesuState RSTが送信した値の自動通知の除外判
   });
 });
 
+describe("TransceiverYaesuState.isSatelliteMode / isTxRxSeparated", () => {
+  it.each([
+    { mode: Constant.Transceiver.SatelliteMode.UNSET, isSatelliteMode: false, isTxRxSeparated: false },
+    { mode: Constant.Transceiver.SatelliteMode.SATELLITE, isSatelliteMode: true, isTxRxSeparated: true },
+    { mode: Constant.Transceiver.SatelliteMode.SPLIT, isSatelliteMode: false, isTxRxSeparated: true },
+  ])("モードが「$mode」の場合の判定", ({ mode, isSatelliteMode, isTxRxSeparated }) => {
+    const state = new TransceiverYaesuState();
+
+    state.satelliteMode = mode;
+
+    expect(state.isSatelliteMode).toBe(isSatelliteMode);
+    expect(state.isTxRxSeparated).toBe(isTxRxSeparated);
+  });
+});
+
 describe("TransceiverYaesuState.resetAll", () => {
   it("全ての値と更新フラグを、初期状態に戻すこと", () => {
     const state = new TransceiverYaesuState();
-    state.isSatelliteMode = true;
+    state.satelliteMode = Constant.Transceiver.SatelliteMode.SATELLITE;
     state.setReqRxFreqHz(435100000);
     state.setReqTxFreqHz(145900000);
     state.setReqRxMode("USB");

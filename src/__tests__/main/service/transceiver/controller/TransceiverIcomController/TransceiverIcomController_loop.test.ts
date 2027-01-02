@@ -1,3 +1,4 @@
+import Constant from "@/common/Constant.js";
 import { fireIpcEvent } from "@/main/main.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -51,7 +52,7 @@ describe("TransceiverIcomController 定期処理（メイン／サブ制御）",
   it("サテライトモードOn：サブ（Tx）→メイン（Rx）の順に処理し、サブはアップリンク、メインはダウンリンクとして通知すること", async () => {
     ctx = createIcomContext();
     await startAndClear(ctx);
-    await ctx.controller.setSatelliteMode(true);
+    await ctx.controller.setSatelliteMode(Constant.Transceiver.SatelliteMode.SATELLITE);
     ctx.serial().clearSent();
     ctx.freqCb.mockClear();
 
@@ -70,7 +71,7 @@ describe("TransceiverIcomController 定期処理（メイン／サブ制御）",
   it("サテライトモードOn：Rx・Txの周波数要求を、サブ（Tx）→メイン（Rx）の順で送信すること", async () => {
     ctx = createIcomContext();
     await startAndClear(ctx);
-    await ctx.controller.setSatelliteMode(true);
+    await ctx.controller.setSatelliteMode(Constant.Transceiver.SatelliteMode.SATELLITE);
     await runOneCycle(ctx);
     ctx.serial().clearSent();
 
@@ -100,7 +101,7 @@ describe("TransceiverIcomController 定期処理（メイン／サブ制御）",
   it("サテライトモードOn：Rx・Txの運用モード要求を、サブ（Tx）→メイン（Rx）の順で送信すること", async () => {
     ctx = createIcomContext();
     await startAndClear(ctx);
-    await ctx.controller.setSatelliteMode(true);
+    await ctx.controller.setSatelliteMode(Constant.Transceiver.SatelliteMode.SATELLITE);
     await runOneCycle(ctx);
     await ctx.controller.setMode({ uplinkHz: null, uplinkMode: "USB" });
     await ctx.controller.setMode({ downlinkHz: null, downlinkMode: "LSB-D" });

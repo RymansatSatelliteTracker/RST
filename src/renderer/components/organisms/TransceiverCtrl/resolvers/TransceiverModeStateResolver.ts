@@ -15,8 +15,10 @@ export interface ModeStateResolverState {
   txOpeMode: Ref<string>;
   /** サテライトモードのトラッキングモード（true=NORMAL） */
   isSatTrackingModeNormal: Ref<boolean>;
-  /** サテライトモード判定 */
+  /** サテライトモード判定（SATELLITEの場合のみtrue） */
   isSatelliteMode: Ref<boolean>;
+  /** RxとTxを別々に扱うか（SATELLITE／SPLITの場合にtrue） */
+  isTxRxSeparated: Ref<boolean>;
 }
 
 /**
@@ -54,6 +56,7 @@ export default class TransceiverModeStateResolver {
     }
 
     this.state.isSatelliteMode.value = newMode === Constant.Transceiver.SatelliteMode.SATELLITE;
+    this.state.isTxRxSeparated.value = newMode !== Constant.Transceiver.SatelliteMode.UNSET;
   }
 
   /**

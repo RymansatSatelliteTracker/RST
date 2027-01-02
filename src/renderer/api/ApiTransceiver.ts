@@ -1,5 +1,5 @@
 import type { AppConfigTransceiver } from "@/common/model/AppConfigModel.js";
-import type { DownlinkType, UplinkType } from "@/common/types/satelliteSettingTypes.js";
+import type { DownlinkType, SatelliteModeType, UplinkType } from "@/common/types/satelliteSettingTypes.js";
 import type { ApiResponse } from "@/common/types/types.js";
 
 /**
@@ -82,9 +82,10 @@ export default class ApiTransceiver {
 
   /**
    * サテライトモードを変更する
+   * @param {SatelliteModeType} satelliteMode サテライトモード（未設定／SATELLITE／SPLIT）
    */
-  public static async setSatelliteMode(isSatelliteMode: boolean): Promise<boolean> {
-    return await window.rstApi.setSatelliteMode(isSatelliteMode);
+  public static async setSatelliteMode(satelliteMode: SatelliteModeType): Promise<boolean> {
+    return await window.rstApi.setSatelliteMode(satelliteMode);
   }
 
   /**

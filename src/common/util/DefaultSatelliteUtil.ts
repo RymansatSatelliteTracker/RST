@@ -25,6 +25,7 @@ export function createDefaultSatellite(
     downlink3: { downlinkHz: null, downlinkMode: "" },
     beacon: { beaconHz: null, beaconMode: "" },
     enableSatelliteMode: false,
+    enableSplitMode: false,
     satelliteMode: Constant.Transceiver.TrackingMode.NORMAL,
     dopplerShiftMode: Constant.Transceiver.DopplerShiftMode.FIXED_SAT,
     toneHz: null,

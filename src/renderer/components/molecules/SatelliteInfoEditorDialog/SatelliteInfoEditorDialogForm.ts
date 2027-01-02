@@ -1,5 +1,5 @@
 import Constant from "@/common/Constant.js";
-import type { autoModeFreqType } from "@/common/types/satelliteSettingTypes.js";
+import type { autoModeFreqType, SatelliteModeType } from "@/common/types/satelliteSettingTypes.js";
 
 /**
  * 衛星情報編集フォーム
@@ -28,7 +28,9 @@ export default class SatelliteInfoEditorDialogForm {
   public toneHz: number | null = null;
   public beaconHz: number | null = null;
   public beaconMode: string = "";
-  public enableSatelliteMode: boolean = false;
+  // サテライトモード（Off／SATELLITE／SPLIT）
+  public satelliteModeType: SatelliteModeType = Constant.Transceiver.SatelliteMode.UNSET;
+  // サテライトモードのトラッキングモード（Normal／Reverse）
   public satelliteMode: string = Constant.Transceiver.TrackingMode.NORMAL;
   public dopplerShiftMode: string = Constant.Transceiver.DopplerShiftMode.FIXED_SAT;
   public outline: string = "";

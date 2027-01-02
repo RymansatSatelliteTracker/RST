@@ -58,6 +58,10 @@ export default class Constant {
     static readonly NOTICE_INFO = "NOTICE_INFO";
     static readonly NOTICE_ERR = "NOTICE_ERR";
     static readonly NOTICE_CONFIRM = "NOTICE_CONFIRM";
+    // 無線機設定の画面が開かれた（無線機との接続を切断する）
+    static readonly TRANSCEIVER_SETTING_OPENED = "TRANSCEIVER_SETTING_OPENED";
+    // アクティブ衛星が選択された（ActiveSatServiceHubの更新と通知は、この後に行われる）
+    static readonly ACTIVE_SAT_SELECTED = "ACTIVE_SAT_SELECTED";
   };
 
   /**
@@ -215,6 +219,12 @@ export default class Constant {
      * memo: 機種IDはメーカー内でのみ一意（ICOMとYAESUで値が重複する）ため、必ずメーカーIDと組み合わせて判定すること
      */
     public static readonly TransceiverId = class {
+      // ICOM IC-9100
+      static readonly ICOM_IC9100 = "1";
+      // ICOM IC-9700
+      static readonly ICOM_IC9700 = "2";
+      // ICOM ID-52
+      static readonly ICOM_ID52 = "3";
       // ICOM IC-910
       static readonly ICOM_IC910 = "4";
       // YAESU FT-991 / FT-991A

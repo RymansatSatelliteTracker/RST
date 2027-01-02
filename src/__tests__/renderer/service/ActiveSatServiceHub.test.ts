@@ -1,7 +1,9 @@
 import { ActiveSatelliteGroupModel } from "@/common/model/ActiveSatModel.js";
-import type { AppConfigModel } from "@/common/model/AppConfigModel.js";
+import { AppConfigSatellite, type AppConfigModel } from "@/common/model/AppConfigModel.js";
+import type { OmmItem } from "@/common/model/OmmModel.js";
 import ApiActiveSat from "@/renderer/api/ApiActiveSat.js";
 import ApiAppConfig from "@/renderer/api/ApiAppConfig.js";
+import ApiAppConfigSatellite from "@/renderer/api/ApiAppConfigSatellite.js";
 import GroundStationServiceFactory from "@/renderer/common/util/GroundStationServiceFactory.js";
 import OrbitLineServiceFactory from "@/renderer/common/util/OrbitLineServiceFactory.js";
 import SatelliteServiceFactory from "@/renderer/common/util/SatelliteServiceFactory.js";
@@ -95,4 +97,34 @@ describe("ActiveSatServiceHub.start", () => {
     expect(hub.getSatService()).toBe(sat1);
     expect(hub.getOrbitLineService()).toEqual({ sat: sat1 });
   });
+
+  it.each([
+    { enableSatelliteMode: false, enableSplitMode: false, satelliteMode: false, splitMode: false },
+    { enableSatelliteMode: true, enableSplitMode: false, satelliteMode: true, splitMode: false },
+    { enableSatelliteMode: false, enableSplitMode: true, satelliteMode: false, splitMode: true },
+    // 両方trueの場合は、SATELLITEとして扱う
+    { enableSatelliteMode: true, enableSplitMode: true, satelliteMode: true, splitMode: false },
+    // SPLIT対応前に保存された設定
+    { enableSatelliteMode: false, enableSplitMode: undefined, satelliteMode: false, splitMode: false },
+  ])(
+    "衛星設定（SATELLITE：$enableSatelliteMode、SPLIT：$enableSplitMode）を無線設定に反映すること",
+    async ({ enableSatelliteMode, enableSplitMode, satelliteMode, splitMode }) => {
+      mockEnvironment();
+      vi.spyOn(SatelliteServiceFactory, "createByActiveSat").mockResolvedValue(fakeSat("sat1"));
+      const satGroup = new ActiveSatelliteGroupModel();
+      satGroup.mainSatelliteOmm = {} as OmmItem;
+      vi.spyOn(ApiActiveSat, "getActiveSatelliteGroup").mockResolvedValue(satGroup);
+      const appConfigSat = new AppConfigSatellite();
+      appConfigSat.enableSatelliteMode = enableSatelliteMode;
+      appConfigSat.enableSplitMode = enableSplitMode as boolean;
+      vi.spyOn(ApiAppConfigSatellite, "getUserRegisteredAppConfigSatellite").mockResolvedValue(appConfigSat);
+
+      const hub = ActiveSatServiceHub.getInstance();
+      await hub.start();
+
+      const setting = hub.getActiveSatTransceiverSetting();
+      expect(setting.satelliteMode).toBe(satelliteMode);
+      expect(setting.splitMode).toBe(splitMode);
+    }
+  );
 });

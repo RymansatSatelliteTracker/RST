@@ -64,6 +64,8 @@ export default class ActiveSatServiceHub {
   private beaconFreq: BeaconType | null = null;
   // アクティブ衛星の衛星モード
   private satelliteMode: boolean = false;
+  // アクティブ衛星のSPLITモード
+  private splitMode: boolean = false;
   // アクティブ衛星のトラッキングモード
   private satTrackMode: string | null = null;
   // アクティブ衛星の固定モード
@@ -309,6 +311,9 @@ export default class ActiveSatServiceHub {
     // アクティブ衛星の衛星モード
     this.satelliteMode = appConfigSatellite.enableSatelliteMode;
 
+    // アクティブ衛星のSPLITモード（未定義はfalse。衛星モードと両方有効の場合は、衛星モードを優先する）
+    this.splitMode = !appConfigSatellite.enableSatelliteMode && (appConfigSatellite.enableSplitMode ?? false);
+
     // アクティブ衛星のトラッキングモード
     this.satTrackMode = appConfigSatellite.enableSatelliteMode ? appConfigSatellite.satelliteMode : null;
 
@@ -423,6 +428,7 @@ export default class ActiveSatServiceHub {
     uplink: UplinkType | null;
     beacon: BeaconType | null;
     satelliteMode: boolean;
+    splitMode: boolean;
     satTrackMode: string | null;
     dopplerShiftMode: string;
     toneHz: number | null;
@@ -432,6 +438,7 @@ export default class ActiveSatServiceHub {
       uplink: this.uplinkFreq,
       beacon: this.beaconFreq,
       satelliteMode: this.satelliteMode,
+      splitMode: this.splitMode,
       satTrackMode: this.satTrackMode,
       dopplerShiftMode: this.dopplerShiftMode,
       toneHz: this.toneHz,

@@ -70,7 +70,7 @@ describe("TransceiverYaesuController（FT-897）：送信中の要求、停止�
   async function startSatelliteMode() {
     ctx = createFt897Context();
     await ctx.start();
-    await ctx.run(ctx.controller.setSatelliteMode(true));
+    await ctx.run(ctx.controller.setSatelliteMode(Constant.Transceiver.SatelliteMode.SATELLITE));
     ctx.clear();
   }
 
@@ -313,9 +313,9 @@ describe("TransceiverYaesuController（FT-897）：送信中の要求、停止�
       await ctx.start();
       failNth((b) => hex(b) === "0000000002", 1);
 
-      expect(await ctx.run(ctx.controller.setSatelliteMode(true))).toBe(false);
+      expect(await ctx.run(ctx.controller.setSatelliteMode(Constant.Transceiver.SatelliteMode.SATELLITE))).toBe(false);
       expect(ctx.sim.isSplit).toBe(false);
-      expect(await ctx.run(ctx.controller.setSatelliteMode(true))).toBe(true);
+      expect(await ctx.run(ctx.controller.setSatelliteMode(Constant.Transceiver.SatelliteMode.SATELLITE))).toBe(true);
       expect(ctx.sim.isSplit).toBe(true);
     });
   });
@@ -330,7 +330,7 @@ describe("TransceiverYaesuController（FT-991）：送信中の要求、停止�
   async function startSatelliteMode() {
     ctx = createFt991Context();
     await ctx.start();
-    await ctx.run(ctx.controller.setSatelliteMode(true));
+    await ctx.run(ctx.controller.setSatelliteMode(Constant.Transceiver.SatelliteMode.SATELLITE));
     ctx.clear();
   }
 

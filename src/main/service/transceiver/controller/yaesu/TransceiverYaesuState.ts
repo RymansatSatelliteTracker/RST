@@ -1,3 +1,5 @@
+import Constant from "@/common/Constant.js";
+import type { SatelliteModeType } from "@/common/types/satelliteSettingTypes.js";
 import TransceiverUtil from "@/common/util/TransceiverUtil.js";
 
 // RSTが無線機へ設定した値と同一の自動通知（AI）を、無線機側の操作と誤認しないために無視する時間（ミリ秒）
@@ -13,8 +15,8 @@ export type YaesuReqItem = "rxFreq" | "txFreq" | "rxMode" | "txMode";
  * （ICOM用の TransceiverIcomState から、YAESUでは不要な概念（メイン/サブ切替、データモード、Rx読み取り待ち）を除いたもの）
  */
 export default class TransceiverYaesuState {
-  // サテライトモード（SPLIT）
-  public isSatelliteMode = false;
+  // サテライトモード（未設定／SATELLITE／SPLIT）
+  public satelliteMode: SatelliteModeType = Constant.Transceiver.SatelliteMode.UNSET;
 
   // 無線機に設定したい周波数、モード
   private reqRxFreqHz = 0;
@@ -61,6 +63,27 @@ export default class TransceiverYaesuState {
   private sentRxFreqHz = 0;
   private sentRxMode = "";
   private sentRxAt = 0;
+
+  /**
+   * SATELLITEモードかを返す
+   */
+  public get isSatelliteMode(): boolean {
+    return this.satelliteMode === Constant.Transceiver.SatelliteMode.SATELLITE;
+  }
+
+  /**
+   * SPLITモードかを返す
+   */
+  public get isSplitMode(): boolean {
+    return this.satelliteMode === Constant.Transceiver.SatelliteMode.SPLIT;
+  }
+
+  /**
+   * RxとTxを別々に扱うモード（SATELLITE、またはSPLIT）かを返す
+   */
+  public get isTxRxSeparated(): boolean {
+    return this.satelliteMode !== Constant.Transceiver.SatelliteMode.UNSET;
+  }
 
   /**
    * Rxの要求（周波数、モード）があるかを返す
@@ -166,6 +189,11 @@ export default class TransceiverYaesuState {
     this.reqSeq.txMode += 1;
     this.currentTxMode = mode;
     this.isReqTxModeUpdate = true;
+    // 間引いて送信していないTx周波数がある場合は、送信し直す
+    if (this.reqTxFreqHz && this.lastSentTxFreqHz && this.reqTxFreqHz !== this.lastSentTxFreqHz) {
+      this.reqSeq.txFreq += 1;
+      this.isReqTxFreqUpdate = true;
+    }
     this.lastSentTxFreqHz = 0;
   }
 
@@ -235,10 +263,11 @@ export default class TransceiverYaesuState {
 
   /**
    * Tx周波数を無線機へ送信したことを記録する（要求の解除は、endSendで行う）
+   * @param vfoFreqHz Tx VFOに設定される周波数（無線機の分解能に丸めた値。省略時はfreqHzと同じ）
    */
-  public markTxFreqSent(freqHz: number): void {
+  public markTxFreqSent(freqHz: number, vfoFreqHz: number = freqHz): void {
     this.lastSentTxFreqHz = freqHz;
-    this.txVfoFreqHz = freqHz;
+    this.txVfoFreqHz = vfoFreqHz;
   }
 
   /**
@@ -259,10 +288,15 @@ export default class TransceiverYaesuState {
    * 表示中のVFOから読み取った周波数が、Tx VFOのものとみなせるか（VFOずれの可能性があるか）を返す
    * Tx VFOへ書き込んだ周波数とバンドが一致し、かつRx VFOの周波数とバンドが異なる場合に、Tx VFOとみなす。
    * memo: RxとTxのバンドが逆の衛星へ切り替えた直後は、RSTの要求値が先に入れ替わるため、要求値とは比較しない。
+   * SPLITモードでは、RxとTxが同じバンドのため、周波数の一致で判定する。
+   * memo: RxとTxが同じ周波数の場合は、どちらのVFOかを区別できないため、falseを返す。
    */
   public isTxVfoFreq(freqHz: number): boolean {
     if (!this.txVfoFreqHz || !this.recvRxFreqHz) {
       return false;
+    }
+    if (this.isSplitMode) {
+      return freqHz === this.txVfoFreqHz && freqHz !== this.recvRxFreqHz;
     }
     const band = TransceiverUtil.analizeAmateurBandRange(freqHz);
     return (
@@ -275,8 +309,12 @@ export default class TransceiverYaesuState {
    * 表示中のVFOから読み取った周波数が、Rx VFOのものとみなせるか（VFOずれから復帰したか）を返す
    * memo: 「Tx VFOのバンドと異なる」ことでは判定しない。Tx VFOがアマチュアバンドの範囲外（146MHz超など）に変更されると、
    *       復帰と誤判定し、RxとTxを逆のVFOに書き込んでしまうため。
+   * SPLITモードでは、RxとTxが同じバンドのため、最後のRx周波数との一致で判定する。
    */
   public isRxVfoFreq(freqHz: number): boolean {
+    if (this.isSplitMode) {
+      return freqHz === this.recvRxFreqHz;
+    }
     return (
       TransceiverUtil.analizeAmateurBandRange(freqHz) === TransceiverUtil.analizeAmateurBandRange(this.recvRxFreqHz)
     );
@@ -320,7 +358,7 @@ export default class TransceiverYaesuState {
    * 周波数、モードの更新状態を含む、全ての状態をリセットする
    */
   public resetAll(): void {
-    this.isSatelliteMode = false;
+    this.satelliteMode = Constant.Transceiver.SatelliteMode.UNSET;
     this.reqRxFreqHz = 0;
     this.reqTxFreqHz = 0;
     this.reqRxMode = "";

@@ -6,6 +6,7 @@ import I18nUtil from "@/renderer/common/util/I18nUtil.js";
 import TransceiverDopplerCalc from "@/renderer/components/organisms/TransceiverCtrl/calculators/TransceiverDopplerCalc.js";
 import type TransceiverBaseFreqMgr from "@/renderer/components/organisms/TransceiverCtrl/managers/TransceiverBaseFreqMgr.js";
 import TransceiverBeaconMgr from "@/renderer/components/organisms/TransceiverCtrl/managers/TransceiverBeaconMgr.js";
+import TransceiverTrackingSession from "@/renderer/components/organisms/TransceiverCtrl/managers/TransceiverTrackingSession.js";
 import type { useStoreAutoState } from "@/renderer/store/useStoreAutoState.js";
 import AppRendererLogger from "@/renderer/util/AppRendererLogger.js";
 import emitter from "@/renderer/util/EventBus.js";
@@ -17,6 +18,10 @@ import type { Ref } from "vue";
 export interface RecvFreqResolverState {
   /** ダウンリンク周波数 */
   rxFrequency: Ref<string>;
+  /** サテライトモード（未設定／SATELLITE／SPLIT） */
+  satelliteMode: Ref<string>;
+  /** Tx周波数補正値 */
+  txFrequencyAdjustment: Ref<string>;
   /** Rx周波数補正値 */
   rxFrequencyAdjustment: Ref<string>;
   /** Tx基準周波数 */
@@ -43,6 +48,7 @@ export default class TransceiverRecvFreqResolver {
    * @param calcBaseFreqWithAdjust - 補正値反映後の基準周波数算出関数
    * @param getBaseFreqSum - 補正値反映後の基準周波数和を返す関数
    * @param beaconMgr - Beacon ON 前の状態とビーコンのRx基準周波数の管理
+   * @param trackingSession - 追尾の有効期間の管理
    */
   public constructor(
     private state: RecvFreqResolverState,
@@ -52,7 +58,8 @@ export default class TransceiverRecvFreqResolver {
     private getAutoTrackingIntervalMsec: () => number,
     private calcBaseFreqWithAdjust: () => void,
     private getBaseFreqSum: () => number,
-    private beaconMgr: TransceiverBeaconMgr = new TransceiverBeaconMgr()
+    private beaconMgr: TransceiverBeaconMgr = new TransceiverBeaconMgr(),
+    private trackingSession: TransceiverTrackingSession = new TransceiverTrackingSession()
   ) {
     this.dopplerCalc = new TransceiverDopplerCalc();
   }
@@ -126,6 +133,13 @@ export default class TransceiverRecvFreqResolver {
       return;
     }
 
+    // SPLIT中は、Rxの基準周波数のみ更新し、Txは連動させない
+    if (this.state.satelliteMode.value === Constant.Transceiver.SatelliteMode.SPLIT) {
+      await this.applySplitRxFromTransceiver(recvRxFreq);
+      return;
+    }
+
+    const isActive = this.trackingSession.capture();
     const adjustRxFreq = TransceiverUtil.parseNumber(this.state.rxFrequencyAdjustment.value);
     const { plainRxBaseFreq, plainTxBaseFreq } = this.baseFreqMgr.getPlainBaseFreqs();
     const { newRxBaseFreq, newTxBaseFreq } = await this.dopplerCalc.calcBaseFreqByShiftedRxFreq(
@@ -136,8 +150,37 @@ export default class TransceiverRecvFreqResolver {
       this.currentDate.value,
       this.getAutoTrackingIntervalMsec()
     );
+    // 計算を待つ間に追尾が停止、再開された場合は、新しい基準周波数を古い結果で上書きしない
+    if (!isActive()) {
+      return;
+    }
 
     this.baseFreqMgr.setPlainBaseFreqs(newRxBaseFreq, newTxBaseFreq);
+
+    this.calcBaseFreqWithAdjust();
+    this.logUpdatedBaseFreq();
+  }
+
+  /**
+   * SPLIT中に無線機から受信したRx周波数から、Rx基準周波数のみを再算出する
+   * MEMO: SPLITの上りと下りは独立した周波数で、送受信周波数の和（Sum）の関係にないため、Txの基準周波数は変えない
+   * @param recvRxFreq 無線機から受信したRx周波数（補正値・ドップラーシフト適用済み）
+   */
+  private async applySplitRxFromTransceiver(recvRxFreq: number): Promise<void> {
+    const isActive = this.trackingSession.capture();
+    const newRxBaseFreq = await this.dopplerCalc.calcRxBaseFreqByShiftedRxFreq(
+      recvRxFreq,
+      this.currentDate.value,
+      this.getAutoTrackingIntervalMsec()
+    );
+    if (newRxBaseFreq === null || !isActive()) {
+      return;
+    }
+
+    // 画面のホイール操作によるTxの調整は txBaseFreq にのみ反映されるため、Txは画面の基準周波数から補正値を除いて求める
+    const adjustRxFreq = TransceiverUtil.parseNumber(this.state.rxFrequencyAdjustment.value);
+    const adjustTxFreq = TransceiverUtil.parseNumber(this.state.txFrequencyAdjustment.value);
+    this.baseFreqMgr.setPlainBaseFreqs(newRxBaseFreq - adjustRxFreq, this.state.txBaseFreq.value - adjustTxFreq);
 
     this.calcBaseFreqWithAdjust();
     this.logUpdatedBaseFreq();
@@ -148,12 +191,13 @@ export default class TransceiverRecvFreqResolver {
    * @param recvRxFreq 無線機から受信したRx周波数（ドップラーシフト適用済み）
    */
   private async applyBeaconRxFromTransceiver(recvRxFreq: number): Promise<void> {
+    const isActive = this.trackingSession.capture();
     const newBeaconRxBaseFreq = await this.dopplerCalc.calcRxBaseFreqByShiftedRxFreq(
       recvRxFreq,
       this.currentDate.value,
       this.getAutoTrackingIntervalMsec()
     );
-    if (newBeaconRxBaseFreq === null) {
+    if (newBeaconRxBaseFreq === null || !isActive()) {
       return;
     }
 

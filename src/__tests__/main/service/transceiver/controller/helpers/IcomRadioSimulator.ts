@@ -3,6 +3,7 @@
  * - メイン／サブの各バンドの周波数・運用モード・データモードと、現在のバンド、サテライトモードを保持する
  * - 受信したCI-Vコマンドに対して、実機に近い応答（設定系はFB、取得系は保持している状態）を返す
  * - 周波数の設定（00：トランシーブ形式）は、実機と同様に応答を返さない
+ * - メインバンドは、VFO A（main）とVFO B（mainVfoB）を保持し、SPLITと送信状態を再現する
  */
 
 // PC（RST）のCI-Vアドレス
@@ -29,6 +30,20 @@ export type IcomReplyOverride = (body: number[]) => string[] | undefined;
 export default class IcomRadioSimulator {
   public main: IcomBandState = { freqHz: 435000000, mode: "05", dataMode: "00" };
   public sub: IcomBandState = { freqHz: 145900000, mode: "05", dataMode: "00" };
+  // メインバンドのVFO B
+  public mainVfoB: IcomBandState = { freqHz: 435500000, mode: "05", dataMode: "00" };
+  // メインバンドでVFO Aが選択されているか
+  public isVfoA = true;
+  public isSplit = false;
+  // 送信中か（SPLITで送信中は、選択していないVFOが表示される）
+  public isTransmitting = false;
+  // 非選択VFOへの設定（25、26）に対応している機種か（IC-9700はtrue、IC-9100はfalse）
+  public canWriteUnselectedVfo = true;
+  // メインバンドのVFOごとのトーン（"0"：Off、その他：トーン周波数のデータ部）
+  public toneA = "0";
+  public toneB = "0";
+  // サブバンドのトーン
+  public toneSub = "0";
   public isMain = true;
   public isSatelliteMode = false;
   public isToneOn = false;
@@ -45,7 +60,24 @@ export default class IcomRadioSimulator {
    * 現在のバンドの状態を返す
    */
   public get current(): IcomBandState {
-    return this.isMain ? this.main : this.sub;
+    if (!this.isMain) {
+      return this.sub;
+    }
+    const isVfoADisplayed = this.isSplit && this.isTransmitting ? !this.isVfoA : this.isVfoA;
+    return isVfoADisplayed ? this.main : this.mainVfoB;
+  }
+
+  /**
+   * 選択中のVFOのトーンを保持する
+   */
+  private setTone(value: string) {
+    if (this.isMain && this.isVfoA) {
+      this.toneA = value;
+    } else if (this.isMain) {
+      this.toneB = value;
+    } else {
+      this.toneSub = value;
+    }
   }
 
   /**
@@ -115,10 +147,48 @@ export default class IcomRadioSimulator {
           const tmp = this.main;
           this.main = this.sub;
           this.sub = tmp;
+          // SPLITとVFOの選択は、バンドごとの設定とみなす（入れ替え後のバンドには設定されていない）
+          if (!this.isSatelliteMode) {
+            this.isSplit = false;
+            this.isVfoA = false;
+          }
           return [this.ok()];
         }
-        // VFO-Aへ切り替え 等
+        // VFO-A、VFO-Bへ切り替え
+        if (sub === 0x00 || sub === 0x01) {
+          // サテライトモード中は、VFO Bを選択できない
+          if (sub === 0x01 && this.isSatelliteMode) {
+            return [this.ng()];
+          }
+          this.isVfoA = sub === 0x00;
+          return [this.ok()];
+        }
         return [this.ok()];
+      // SPLITの設定
+      case 0x0f:
+        if (this.isSatelliteMode) {
+          return [this.ng()];
+        }
+        this.isSplit = sub === 0x01;
+        return [this.ok()];
+      // 送信状態の取得
+      case 0x1c:
+        return [this.frame(`1c00${this.isTransmitting ? "01" : "00"}`)];
+      // 非選択VFOの周波数、運用モードの設定
+      case 0x25:
+      case 0x26: {
+        if (!this.canWriteUnselectedVfo || !this.isMain || this.isSatelliteMode || sub !== 0x01) {
+          return [this.ng()];
+        }
+        const unselected = this.isVfoA ? this.mainVfoB : this.main;
+        if (cmd === 0x25) {
+          unselected.freqHz = IcomRadioSimulator.decodeBcdFreq(body.slice(2, 7));
+        } else {
+          unselected.mode = IcomRadioSimulator.hex(body[2]);
+          unselected.dataMode = IcomRadioSimulator.hex(body[3]);
+        }
+        return [this.ok()];
+      }
       case 0x1a:
         // データモード
         if (sub === 0x06) {
@@ -147,12 +217,14 @@ export default class IcomRadioSimulator {
         // TONE On/Off
         if (sub === 0x42) {
           this.isToneOn = body[2] === 0x01;
+          this.setTone(this.isToneOn ? "1" : "0");
           return [this.ok()];
         }
         return [this.ng()];
       // TONE周波数
       case 0x1b:
         this.toneBody = body.slice(2);
+        this.setTone(this.toneBody.map((b) => IcomRadioSimulator.hex(b)).join(""));
         return [this.ok()];
       default:
         return [this.ng()];

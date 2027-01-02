@@ -11,12 +11,33 @@ const createState = (): ModeStateResolverState => ({
   txOpeMode: ref(Constant.Transceiver.OpeMode.FM),
   isSatTrackingModeNormal: ref(true),
   isSatelliteMode: ref(false),
+  isTxRxSeparated: ref(false),
 });
 
 describe("TransceiverModeStateResolver.onSatelliteModeChanged", () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
+
+  it.each([
+    { mode: Constant.Transceiver.SatelliteMode.SATELLITE, isSatelliteMode: true, isTxRxSeparated: true },
+    { mode: Constant.Transceiver.SatelliteMode.SPLIT, isSatelliteMode: false, isTxRxSeparated: true },
+    { mode: Constant.Transceiver.SatelliteMode.UNSET, isSatelliteMode: false, isTxRxSeparated: false },
+  ])(
+    "「$mode」へ変更時、isSatelliteModeが$isSatelliteMode、isTxRxSeparatedが$isTxRxSeparatedになること",
+    ({ mode, isSatelliteMode, isTxRxSeparated }) => {
+      const state = createState();
+      state.isSatelliteMode.value = !isSatelliteMode;
+      state.isTxRxSeparated.value = !isTxRxSeparated;
+      const load = vi.fn(() => ({ rxFrequency: "0480.000.000", rxOpeMode: "FM", isSatTrackingModeNormal: true }));
+      const resolver = new TransceiverModeStateResolver(state, { tranceiverAuto: false } as never, vi.fn(), load);
+
+      resolver.onSatelliteModeChanged(mode, "OTHER");
+
+      expect(state.isSatelliteMode.value).toBe(isSatelliteMode);
+      expect(state.isTxRxSeparated.value).toBe(isTxRxSeparated);
+    }
+  );
 
   it("oldModeがundefinedのとき、状態を変更しないこと", () => {
     const state = createState();

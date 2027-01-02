@@ -65,4 +65,36 @@ describe("AppConfigSatelliteService", () => {
     // 検証
     expect(result?.noradId).toBe(APPCONFIG_NORAD_ID3);
   });
+  it.each([
+    { saved: undefined, expected: false },
+    { saved: false, expected: false },
+    { saved: true, expected: true },
+  ])("保存済みの設定のSPLITモードが$savedの場合は$expectedになる", ({ saved, expected }) => {
+    // 準備
+    const savedSat = new AppConfigSatellite();
+    savedSat.satelliteId = APPCONFIG_SATELLITE_ID;
+    savedSat.enableSatelliteMode = true;
+    if (saved === undefined) {
+      // SPLIT対応前に保存された設定には、項目自体がない
+      delete (savedSat as Partial<AppConfigSatellite>).enableSplitMode;
+    } else {
+      savedSat.enableSplitMode = saved;
+    }
+    const searchSpy = vi.spyOn(AppConfigUtil, "searchAppConfigSatellite").mockReturnValueOnce(savedSat);
+    // デフォルト衛星情報はSPLITとする
+    const defSat = createDefaultSatellite(APPCONFIG_SATELLITE_ID, "TEST_SAT", DEFAULT_NORAD_ID);
+    defSat.enableSplitMode = true;
+    const defSatSpy = vi
+      .spyOn(DefaultSatelliteService.prototype, "getDefaultSatelliteBySatelliteIdSync")
+      .mockReturnValueOnce(defSat);
+
+    // 実行
+    const result = new AppConfigSatelliteService().getUserRegisteredAppConfigSatellite(APPCONFIG_SATELLITE_ID, 1);
+
+    // 検証
+    expect(result?.enableSatelliteMode).toBe(true);
+    expect(result?.enableSplitMode).toBe(expected);
+    searchSpy.mockRestore();
+    defSatSpy.mockRestore();
+  });
 });

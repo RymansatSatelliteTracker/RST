@@ -1,3 +1,4 @@
+import Constant from "@/common/Constant.js";
 import { fireIpcEvent } from "@/main/main.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -28,7 +29,7 @@ describe("TransceiverIcomController.setSatelliteMode", () => {
     ctx = createIcomContext();
     await startAndClear(ctx);
 
-    const res = await ctx.controller.setSatelliteMode(true);
+    const res = await ctx.controller.setSatelliteMode(Constant.Transceiver.SatelliteMode.SATELLITE);
 
     expect(res).toBe(true);
     expect(ctx.sim.isSatelliteMode).toBe(true);
@@ -60,10 +61,10 @@ describe("TransceiverIcomController.setSatelliteMode", () => {
   it("Offにすると、サテライトモードOffのコマンドを送信し、メインの周波数・モードを取得すること", async () => {
     ctx = createIcomContext();
     await startAndClear(ctx);
-    await ctx.controller.setSatelliteMode(true);
+    await ctx.controller.setSatelliteMode(Constant.Transceiver.SatelliteMode.SATELLITE);
     ctx.serial().clearSent();
 
-    const res = await ctx.controller.setSatelliteMode(false);
+    const res = await ctx.controller.setSatelliteMode(Constant.Transceiver.SatelliteMode.UNSET);
 
     expect(res).toBe(true);
     expect(ctx.sim.isSatelliteMode).toBe(false);
@@ -73,12 +74,30 @@ describe("TransceiverIcomController.setSatelliteMode", () => {
   it("同じ値が既に設定されている場合は、何も送信せずtrueを返すこと", async () => {
     ctx = createIcomContext();
     await startAndClear(ctx);
-    await ctx.controller.setSatelliteMode(true);
+    await ctx.controller.setSatelliteMode(Constant.Transceiver.SatelliteMode.SATELLITE);
     ctx.serial().clearSent();
 
-    const res = await ctx.controller.setSatelliteMode(true);
+    const res = await ctx.controller.setSatelliteMode(Constant.Transceiver.SatelliteMode.SATELLITE);
 
     expect(res).toBe(true);
+    expect(ctx.sentBodies()).toEqual([]);
+  });
+
+  it.each([
+    ["IC-910", Constant.Transceiver.TransceiverId.ICOM_IC910],
+    ["ID-52", Constant.Transceiver.TransceiverId.ICOM_ID52],
+  ])("SPLITに非対応の機種（%s）の場合は、何も送信せずfalseを返し、現在のモードを維持すること", async (_name, id) => {
+    ctx = createIcomContext({ transceiverId: id });
+    await startAndClear(ctx);
+    await ctx.controller.setSatelliteMode(Constant.Transceiver.SatelliteMode.SATELLITE);
+    ctx.serial().clearSent();
+
+    const res = await ctx.controller.setSatelliteMode(Constant.Transceiver.SatelliteMode.SPLIT);
+
+    expect(res).toBe(false);
+    expect(ctx.sentBodies()).toEqual([]);
+    // SATELLITEのままのため、同じ値の設定はスキップされる
+    expect(await ctx.controller.setSatelliteMode(Constant.Transceiver.SatelliteMode.SATELLITE)).toBe(true);
     expect(ctx.sentBodies()).toEqual([]);
   });
 
@@ -88,7 +107,7 @@ describe("TransceiverIcomController.setSatelliteMode", () => {
     ctx.serial().simulateDisconnect();
     vi.mocked(fireIpcEvent).mockClear();
 
-    const res = await ctx.controller.setSatelliteMode(true);
+    const res = await ctx.controller.setSatelliteMode(Constant.Transceiver.SatelliteMode.SATELLITE);
 
     expect(res).toBe(false);
     expect(vi.mocked(fireIpcEvent)).toHaveBeenCalledTimes(1);

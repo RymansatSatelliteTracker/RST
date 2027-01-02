@@ -1,10 +1,12 @@
 import Constant from "@/common/Constant.js";
+import I18nMsgs from "@/common/I18nMsgs.js";
 import type { AppConfigModel } from "@/common/model/AppConfigModel.js";
-import type { DownlinkType, UplinkType } from "@/common/types/satelliteSettingTypes.js";
+import type { DownlinkType, SatelliteModeType, UplinkType } from "@/common/types/satelliteSettingTypes.js";
 import type { ApiResponse } from "@/common/types/types.js";
 import TransceiverUtil from "@/common/util/TransceiverUtil.js";
 import ApiAppConfig from "@/renderer/api/ApiAppConfig.js";
 import ApiTransceiver from "@/renderer/api/ApiTransceiver.js";
+import I18nUtil from "@/renderer/common/util/I18nUtil.js";
 import TransceiverBeaconCoordinator from "@/renderer/components/organisms/TransceiverCtrl/coordinators/TransceiverBeaconCoordinator.js";
 import TransceiverDopplerWaitCoordinator from "@/renderer/components/organisms/TransceiverCtrl/coordinators/TransceiverDopplerWaitCoordinator.js";
 import TransceiverFreqCoordinator from "@/renderer/components/organisms/TransceiverCtrl/coordinators/TransceiverFreqCoordinator.js";
@@ -12,6 +14,8 @@ import TransceiverModeCoordinator from "@/renderer/components/organisms/Transcei
 import TransceiverSyncCoordinator from "@/renderer/components/organisms/TransceiverCtrl/coordinators/TransceiverSyncCoordinator.js";
 import TransceiverBaseFreqMgr from "@/renderer/components/organisms/TransceiverCtrl/managers/TransceiverBaseFreqMgr.js";
 import TransceiverBeaconMgr from "@/renderer/components/organisms/TransceiverCtrl/managers/TransceiverBeaconMgr.js";
+import TransceiverTrackingSession from "@/renderer/components/organisms/TransceiverCtrl/managers/TransceiverTrackingSession.js";
+import TransceiverTransitionQueue from "@/renderer/components/organisms/TransceiverCtrl/managers/TransceiverTransitionQueue.js";
 import TransceiverDopplerModeResolver from "@/renderer/components/organisms/TransceiverCtrl/resolvers/TransceiverDopplerModeResolver.js";
 import TransceiverModeSettingResolver from "@/renderer/components/organisms/TransceiverCtrl/resolvers/TransceiverModeSettingResolver.js";
 import TransceiverModeStateResolver from "@/renderer/components/organisms/TransceiverCtrl/resolvers/TransceiverModeStateResolver.js";
@@ -21,8 +25,9 @@ import { useModeStateManager } from "@/renderer/components/organisms/Transceiver
 import ActiveSatServiceHub from "@/renderer/service/ActiveSatServiceHub.js";
 import { useStoreAutoState } from "@/renderer/store/useStoreAutoState.js";
 import AppRendererLogger from "@/renderer/util/AppRendererLogger.js";
+import emitter from "@/renderer/util/EventBus.js";
 import type { Ref } from "vue";
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, onMounted, onUnmounted, ref, watch } from "vue";
 
 /**
  * 無線機を制御する
@@ -53,8 +58,10 @@ const useTransceiverCtrl = (currentDate: Ref<Date>) => {
   const rxOpeMode = ref<string>(Constant.Transceiver.OpeMode.UNSET);
   // サテライトモード
   const satelliteMode = ref<string>(Constant.Transceiver.SatelliteMode.UNSET);
-  // サテライトモード判定
+  // サテライトモード判定（SATELLITEの場合のみtrue。SPLITは含まない）
   const isSatelliteMode = ref<boolean>(false);
+  // RxとTxを別々に扱うか（SATELLITE／SPLITの場合にtrue）
+  const isTxRxSeparated = ref<boolean>(false);
   // サテライトモードのトラッキングモード
   const isSatTrackingModeNormal = ref<boolean>(true);
   // Autoモード終了時に戻すTx周波数を保持する変数
@@ -79,6 +86,9 @@ const useTransceiverCtrl = (currentDate: Ref<Date>) => {
   // サテライトモード切替時の状態保存/復元管理
   const { save, load } = useModeStateManager();
 
+  // TxをRxにそろえてSPLITにした後、無線機からのRxの通知を待っているか
+  let isTxAlignPending = false;
+
   // 直前のupdateFreq()でドップラーシフト待機中だったかどうか（ダイヤル操作終了の検出用）
   let wasDopplerWaiting = false;
 
@@ -89,6 +99,7 @@ const useTransceiverCtrl = (currentDate: Ref<Date>) => {
       txOpeMode,
       isSatTrackingModeNormal,
       isSatelliteMode,
+      isTxRxSeparated,
     },
     autoStore,
     save,
@@ -108,6 +119,11 @@ const useTransceiverCtrl = (currentDate: Ref<Date>) => {
   });
   // ドップラーシフト待機状態と待機タイマの管理
   const dopplerWaitCoordinator = new TransceiverDopplerWaitCoordinator(autoStore);
+  // 追尾の有効期間の管理（停止した後に、実行中だった周波数更新の結果を反映しないため）
+  const trackingSession = new TransceiverTrackingSession();
+  // モードの切り替えを1つずつ行うための管理
+  // MEMO: 本フックが公開するメソッドとイベントハンドラは、この中で処理を行う。処理の中からは、実行部（exec～）を呼ぶ
+  const transitionQueue = new TransceiverTransitionQueue();
   // 基準周波数（補正値なし）の管理
   const baseFreqMgr = new TransceiverBaseFreqMgr();
   // Beacon ON 前の状態とビーコンのRx基準周波数の管理
@@ -132,7 +148,12 @@ const useTransceiverCtrl = (currentDate: Ref<Date>) => {
    * @param {number} intervalMs 時間間隔[単位：ミリ秒]
    */
   async function startUpdateFreqInterval(intervalMs: number) {
+    const isActive = trackingSession.capture();
     const appConfig = await ApiAppConfig.getAppConfig();
+    // 設定の取得を待つ間に停止された場合は、開始しない
+    if (!isActive()) {
+      return;
+    }
     coordinator.setTimerId(
       setInterval(() => {
         void updateFreq(appConfig);
@@ -162,13 +183,16 @@ const useTransceiverCtrl = (currentDate: Ref<Date>) => {
     modeSettingResolver,
     baseFreqMgr,
     calcBaseFreqWithAdjust,
-    startUpdateFreqInterval
+    startUpdateFreqInterval,
+    trackingSession
   );
 
   // 無線機からの周波数受信値を画面状態と基準周波数へ反映
   const recvFreqResolver = new TransceiverRecvFreqResolver(
     {
       rxFrequency,
+      satelliteMode,
+      txFrequencyAdjustment,
       rxFrequencyAdjustment,
       txBaseFreq,
       rxBaseFreq,
@@ -180,7 +204,8 @@ const useTransceiverCtrl = (currentDate: Ref<Date>) => {
     () => coordinator.autoTrackingIntervalMsec,
     calcBaseFreqWithAdjust,
     getBaseFreqSum,
-    beaconMgr
+    beaconMgr,
+    trackingSession
   );
 
   // Beaconモードの開始・停止とAuto開始時の引き継ぎの管理
@@ -203,12 +228,12 @@ const useTransceiverCtrl = (currentDate: Ref<Date>) => {
     modeSettingResolver,
     currentDate,
     {
-      stopTracking: () => coordinator.stopUpdateFreq(),
+      stopTracking: () => Promise.resolve(coordinator.stopUpdateFreq()),
       restartTracking: () => startUpdateFreqInterval(coordinator.autoTrackingIntervalMsec),
       calcBaseFreqWithAdjust,
       applyDopplerShiftNow: async () => {
         updateDopplerShiftCorrectionFlags();
-        await applyDopplerShiftCorrections();
+        await applyDopplerShiftCorrections(trackingSession.capture());
       },
       getAutoTrackingIntervalMsec: () => coordinator.autoTrackingIntervalMsec,
     }
@@ -218,6 +243,13 @@ const useTransceiverCtrl = (currentDate: Ref<Date>) => {
    * 表示中の衛星グループが変更された場合のイベントハンドラ
    */
   async function onChangeSatGrp() {
+    await transitionQueue.run(execOnChangeSatGrp);
+  }
+
+  /**
+   * 表示中の衛星グループが変更された場合の処理（実行部）
+   */
+  async function execOnChangeSatGrp() {
     // 衛星の変更（NoradIdで判定する）と、無線設定の変更を判定する
     const isSatChanged = coordinator.syncCurrentNoradIdFromActiveSat();
     const isSettingChanged = coordinator.syncTransceiverSettingFromActiveSat();
@@ -244,7 +276,12 @@ const useTransceiverCtrl = (currentDate: Ref<Date>) => {
     // MEMO: 同一衛星の設定更新（衛星設定の保存、最小仰角の更新など）でも呼ばれるため、
     //       固定モードは衛星が変更された場合のみ設定する（手動選択した固定モードを維持する）
     if (autoStore.tranceiverAuto) {
-      await startAutoMode(isSatChanged);
+      const isStarted = await execStartAutoMode(isSatChanged);
+
+      // 開始できなかった場合（SPLIT、SATELLITEを設定できないなど）は、追尾が止まったままAuto Onの表示が残らないよう、AutoをOffにする
+      if (!isStarted) {
+        await execStopAutoMode();
+      }
     }
   }
 
@@ -264,6 +301,13 @@ const useTransceiverCtrl = (currentDate: Ref<Date>) => {
    * @param applyDopplerShiftMode 衛星設定の固定モードをメイン画面へ設定するか
    */
   async function startAutoMode(applyDopplerShiftMode: boolean = true): Promise<boolean> {
+    return await transitionQueue.run(() => execStartAutoMode(applyDopplerShiftMode));
+  }
+
+  /**
+   * Autoモードを開始する（実行部）
+   */
+  async function execStartAutoMode(applyDopplerShiftMode: boolean): Promise<boolean> {
     if (isBeaconMode.value) {
       const transceiverSetting = ActiveSatServiceHub.getInstance().getActiveSatTransceiverSetting();
 
@@ -287,21 +331,43 @@ const useTransceiverCtrl = (currentDate: Ref<Date>) => {
    * Autoモードを停止する（Beacon中の場合は先にBeaconを停止する）
    */
   async function stopAutoMode() {
-    if (isBeaconMode.value) {
-      await beaconCoordinator.stop({ restartTracking: false });
+    requestStopAuto();
+    await transitionQueue.run(execStopAutoMode);
+  }
+
+  /**
+   * 実行中のAutoの開始処理と周波数更新を、すぐに無効にする（先に要求された処理の完了を待つ間に、進まないようにするため）
+   */
+  function requestStopAuto(): void {
+    coordinator.cancelStarting();
+    coordinator.stopUpdateFreq();
+  }
+
+  /**
+   * Autoモードを停止する（実行部）
+   */
+  async function execStopAutoMode(): Promise<void> {
+    try {
+      if (isBeaconMode.value) {
+        await beaconCoordinator.stop({ restartTracking: false });
+      }
+    } finally {
+      // Beaconの停止でエラーが起きた場合も、Autoは必ず停止する
+      await coordinator.stopAutoMode();
     }
-    return coordinator.stopAutoMode();
   }
 
   /**
    * BeaconモードのON/OFFを切り替える
    */
   async function toggleBeaconMode(): Promise<void> {
-    if (isBeaconMode.value) {
-      await beaconCoordinator.stop();
-      return;
-    }
-    await beaconCoordinator.start();
+    await transitionQueue.run(async () => {
+      if (isBeaconMode.value) {
+        await beaconCoordinator.stop();
+        return;
+      }
+      await beaconCoordinator.start();
+    });
   }
 
   /**
@@ -309,8 +375,14 @@ const useTransceiverCtrl = (currentDate: Ref<Date>) => {
    * @param newMode 変更後のサテライトモード
    */
   async function changeSatelliteMode(newMode: string): Promise<void> {
-    // 変化がない場合は何もしない
-    // MEMO: CycleButtonは、親からの値の変更時にも同じ値で update:mode を発行するため
+    await transitionQueue.run(() => execChangeSatelliteMode(newMode));
+  }
+
+  /**
+   * サテライトモードを変更する（実行部）
+   */
+  async function execChangeSatelliteMode(newMode: string): Promise<void> {
+    // 変化がない場合は何もしない（先に要求された変更を待つ間に、続けてボタンが押された場合など）
     if (satelliteMode.value === newMode) {
       return;
     }
@@ -318,7 +390,81 @@ const useTransceiverCtrl = (currentDate: Ref<Date>) => {
     if (isBeaconMode.value) {
       await beaconCoordinator.stop();
     }
+    isTxAlignPending = false;
+
+    // SPLITは同一バンド内での運用のため、RxとTxのバンドが異なる場合はそのまま切り替えない
+    if (newMode === Constant.Transceiver.SatelliteMode.SPLIT && !isRxTxSameBand()) {
+      if (autoStore.tranceiverAuto) {
+        // Auto On中は、衛星設定の周波数を変えられないため、SPLITを飛ばしてOffにする
+        emitter.emit(Constant.GlobalEvent.NOTICE_INFO, I18nUtil.getMsg(I18nMsgs.TRANSCEIVER_SPLIT_BAND_MISMATCH));
+        await applySatelliteMode(Constant.Transceiver.SatelliteMode.UNSET);
+        return;
+      }
+
+      // Auto Off中は、TxをRxにそろえる
+      // MEMO: IC-9700は、サテライトモードと通常のVFOの周波数を別々に保持しているため、SPLITにするとRxが別の値に変わる場合がある。
+      //       そのため、切り替え後に無線機から通知されるRxにも、もう一度そろえる（alignTxWithRecvRx）
+      alignTxWithRx();
+      isTxAlignPending = true;
+    }
+    await applySatelliteMode(newMode as SatelliteModeType);
+  }
+
+  /**
+   * Txの周波数、運用モードを、Rxと同じ値にする
+   */
+  function alignTxWithRx(): void {
+    txFrequency.value = rxFrequency.value;
+    txOpeMode.value = rxOpeMode.value;
+  }
+
+  /**
+   * TxをRxにそろえてSPLITにした後、最初に無線機から通知されたRxに、Txをそろえる（以降のRxの変更には連動させない）
+   * @param res 無線機からの周波数の通知
+   */
+  function alignTxWithRecvRx(res: ApiResponse<UplinkType | DownlinkType>): void {
+    if (!isTxAlignPending || !res.status || !res.data || !("downlinkHz" in res.data)) {
+      return;
+    }
+    isTxAlignPending = false;
+
+    if (satelliteMode.value === Constant.Transceiver.SatelliteMode.SPLIT && !autoStore.tranceiverAuto) {
+      alignTxWithRx();
+    }
+  }
+
+  /**
+   * 画面のRxとTxの周波数が、同じアマチュアバンドかどうかを返す
+   */
+  function isRxTxSameBand(): boolean {
+    return TransceiverUtil.isSameAmateurBand(
+      TransceiverUtil.parseNumber(rxFrequency.value),
+      TransceiverUtil.parseNumber(txFrequency.value)
+    );
+  }
+
+  /**
+   * 画面で選択したサテライトモードを、画面と無線機に設定する
+   * 先の切り替えの結果が後から反映されないよう、モードの切り替えの処理（transitionQueue）の中で呼び、完了を待つこと
+   * SPLIT、SATELLITEを設定できなかった場合（非対応機種、送信中など）は、画面のモードをOffに戻して通知する
+   */
+  async function applySatelliteMode(newMode: SatelliteModeType): Promise<void> {
     satelliteMode.value = newMode;
+
+    const result = await coordinator.sendSatelliteMode(newMode);
+    if (result || newMode === Constant.Transceiver.SatelliteMode.UNSET) {
+      return;
+    }
+    // 無線機に設定できていないため、Rxは通知されない
+    isTxAlignPending = false;
+
+    // 無線機が未接続の場合は、画面の選択のみ変更できるようにする
+    const isReady = await ApiTransceiver.isReady();
+    if (!isReady.status) {
+      return;
+    }
+
+    await coordinator.resetFailedSatelliteMode(newMode);
   }
 
   /**
@@ -326,7 +472,7 @@ const useTransceiverCtrl = (currentDate: Ref<Date>) => {
    */
   async function initTransceiver() {
     // 無線機のサテライトモードを初期化する
-    await ApiTransceiver.setSatelliteMode(false);
+    await ApiTransceiver.setSatelliteMode(Constant.Transceiver.SatelliteMode.UNSET);
   }
 
   /**
@@ -348,8 +494,8 @@ const useTransceiverCtrl = (currentDate: Ref<Date>) => {
     rxBaseFreq.value = TransceiverUtil.subtractFrequencies(rxBaseFreq.value, diffRxFrequency.value);
 
     if (!isSatelliteMode.value) {
-      // サテライトモードがOFFの場合は中断する
-      // TODO: SPLITモードの場合のサーバ処理がないので、今はSPLITモードの時も何もしない
+      // SATELLITE以外の場合は、Txを連動させずに中断する
+      // MEMO: SPLITの上りと下りは独立した周波数のため、Rxの微調整でTxをずらさない
       diffRxFrequency.value = 0.0;
       return;
     }
@@ -377,7 +523,7 @@ const useTransceiverCtrl = (currentDate: Ref<Date>) => {
   // ──────────────────────────────────────────────
 
   /**
-   * サテライトモード設定が変更された場合に、isSatelliteModeを更新する
+   * サテライトモード設定が変更された場合に、isSatelliteMode、isTxRxSeparatedを更新する
    */
   watch(
     satelliteMode,
@@ -386,15 +532,6 @@ const useTransceiverCtrl = (currentDate: Ref<Date>) => {
     },
     { immediate: true }
   );
-
-  /**
-   * サテライトモード設定が変更された場合
-   * TODO: サテライトモードON/OFFのAPIにしているがSPLITが入るのでモード自体を渡すべき？
-   */
-  watch(isSatelliteMode, async (newIsSatelliteMode) => {
-    // 無線機にサテライトモードを設定する
-    await ApiTransceiver.setSatelliteMode(newIsSatelliteMode);
-  });
 
   // ──────────────────────────────────────────────
   // Tx I/O送信 watch
@@ -426,6 +563,9 @@ const useTransceiverCtrl = (currentDate: Ref<Date>) => {
       return;
     }
 
+    // 画面で変更したTxを、無線機から通知されたRxで上書きしない
+    isTxAlignPending = false;
+
     // ドップラーシフト基準周波数に画面で変更された変化量を反映する
     txBaseFreq.value = TransceiverUtil.subtractFrequencies(txBaseFreq.value, diffTxFrequency.value);
     // 周波数の変化量を初期化する
@@ -449,11 +589,10 @@ const useTransceiverCtrl = (currentDate: Ref<Date>) => {
 
   /**
    * Rx周波数が変更された場合
-   * TODO: SPLITモードの場合のサーバ処理がないので、今はSPLITモードの時は何もしない
    */
   watch(rxFrequency, async (newFreq) => {
-    // サテライトモードがOFFの場合はなにもしない
-    if (!isSatelliteMode.value) {
+    // RxとTxを別々に扱わない場合（Off）はなにもしない
+    if (!isTxRxSeparated.value) {
       return;
     }
 
@@ -464,8 +603,8 @@ const useTransceiverCtrl = (currentDate: Ref<Date>) => {
    * 画面でRx補正値が変更された場合に、補正値を反映した周波数を無線機に送信する
    */
   watch(rxFrequencyAdjustment, async (_newFreq) => {
-    // サテライトモードがOFFの場合はなにもしない
-    if (!isSatelliteMode.value) {
+    // RxとTxを別々に扱わない場合（Off）はなにもしない
+    if (!isTxRxSeparated.value) {
       return;
     }
 
@@ -484,11 +623,10 @@ const useTransceiverCtrl = (currentDate: Ref<Date>) => {
 
   /**
    * Rx運用モードが変更された場合
-   * TODO: SPLITモードの場合のサーバ処理がないので、今はSPLITモードの時も何もしない
    */
   watch(rxOpeMode, async (newRxOpeMode) => {
-    // サテライトモードがOFFの場合はなにもしない
-    if (!isSatelliteMode.value) {
+    // RxとTxを別々に扱わない場合（Off）はなにもしない
+    if (!isTxRxSeparated.value) {
       return;
     }
 
@@ -505,8 +643,8 @@ const useTransceiverCtrl = (currentDate: Ref<Date>) => {
 
   /**
    * Rx周波数を同期する
-   * サテライトモードがONの場合はTx周波数を同期しない
-   * サテライトモードがOFFの場合はTx周波数を同期する
+   * SATELLITE／SPLITの場合はTx周波数を同期しない
+   * Offの場合はTx周波数を同期する
    * Rxから先に更新する
    */
   watch([satelliteMode, txFrequency] as const, ([newSatelliteMode, newTxFrequency]) => {
@@ -518,8 +656,8 @@ const useTransceiverCtrl = (currentDate: Ref<Date>) => {
 
   /**
    * Rx運用モードを同期する
-   * サテライトモードがONの場合はTx運用モードを同期しない
-   * サテライトモードがOFFの場合はTx運用モードを同期する
+   * SATELLITE／SPLITの場合はTx運用モードを同期しない
+   * Offの場合はTx運用モードを同期する
    * Rxから先に更新する
    */
   watch([satelliteMode, txOpeMode] as const, ([newSatelliteMode, newTxOpeMode]) => {
@@ -538,12 +676,18 @@ const useTransceiverCtrl = (currentDate: Ref<Date>) => {
       wasDopplerWaiting = false;
       return;
     }
+    const isActive = trackingSession.capture();
 
     // 人工衛星がドップラーシフトが有効となる範囲外の場合は処理終了
     // MEMO: 範囲外に出た時点で待機状態は意味を失うため、待機中フラグも合わせてリセットする
     //       （リセットしないと、次に範囲内に戻った際に無関係な過去の操作に起因する固定側再送信が誤発火する）
     if (!(await freqCoordinator.isWithinDopplerShiftActiveRange(appConfig))) {
       wasDopplerWaiting = false;
+      return;
+    }
+
+    // 応答を待つ間に追尾が停止された場合は処理終了
+    if (!isActive()) {
       return;
     }
 
@@ -558,12 +702,12 @@ const useTransceiverCtrl = (currentDate: Ref<Date>) => {
 
     // ダイヤル操作終了直後は、無線機側でズレた可能性のある固定側の周波数をRST側の値で上書き送信する
     if (wasDopplerWaiting) {
-      await resendFixedSideFreqToTransceiver();
+      await resendFixedSideFreqToTransceiver(isActive);
       wasDopplerWaiting = false;
     }
 
     // ドップラーシフト補正を実行する
-    await applyDopplerShiftCorrections();
+    await applyDopplerShiftCorrections(isActive);
 
     logDopplerShiftResult();
   }
@@ -581,10 +725,21 @@ const useTransceiverCtrl = (currentDate: Ref<Date>) => {
    * 再算出すると、ダイヤル操作からの経過時間の分だけ実際の値からズレてしまうため、あえて何もしない）。
    * Tx側は周期処理の対象（execTxDopplerShiftCorrection: true）のため、直後の`applyDopplerShiftCorrections()`で
    * 更新されたTx基準周波数から自動的に反映される。
+   *
+   * SPLITでは、ダイヤル操作でTxの基準周波数が変わらないため、再送信しない
+   * （再送信すると、固定しているTxがその時点のドップラー量だけ動いてしまう）。
+   * @param isActive 追尾が停止されていない場合にtrueを返す関数
    */
-  async function resendFixedSideFreqToTransceiver() {
+  async function resendFixedSideFreqToTransceiver(isActive: () => boolean) {
+    if (satelliteMode.value === Constant.Transceiver.SatelliteMode.SPLIT) {
+      return;
+    }
+
     if (!execTxDopplerShiftCorrection.value) {
-      await freqCoordinator.updateTxFreqByInvertingHeterodyne(coordinator.autoTrackingIntervalMsec);
+      await freqCoordinator.updateTxFreqByInvertingHeterodyne(coordinator.autoTrackingIntervalMsec, isActive);
+      if (!isActive()) {
+        return;
+      }
       AppRendererLogger.debug(`ダイヤル操作終了検知：固定側(Tx)の周波数を再送信します。 ${txFrequency.value}`);
       await freqCoordinator.sendTxFreq(TransceiverUtil.parseNumber(txFrequency.value), true);
     }
@@ -601,11 +756,13 @@ const useTransceiverCtrl = (currentDate: Ref<Date>) => {
 
   /**
    * ドップラーシフト補正を実行する
+   * @param isActive 追尾が停止されていない場合にtrueを返す関数
    */
-  async function applyDopplerShiftCorrections() {
+  async function applyDopplerShiftCorrections(isActive: () => boolean) {
     // 受信固定/送信固定（サテライトモードON時）は、固定側のドップラー変化分を反対側に反映する
     // MEMO: 衛星固定の式のままだと、固定側のドップラー変化分だけ受信キャリアがドリフトする
     // MEMO: ビーコンモード中のRxはトランスポンダのSum関係にないため、この算出は適用せず従来の算出経路を使う
+    // MEMO: SPLITの上りと下りもSum関係にないため、同様に適用しない
     if (isSatelliteMode.value && !isBeaconMode.value) {
       const adjustRx = TransceiverUtil.parseNumber(rxFrequencyAdjustment.value);
       const adjustTx = TransceiverUtil.parseNumber(txFrequencyAdjustment.value);
@@ -620,7 +777,8 @@ const useTransceiverCtrl = (currentDate: Ref<Date>) => {
           plainBaseFreqs,
           adjustRx,
           adjustTx,
-          coordinator.autoTrackingIntervalMsec
+          coordinator.autoTrackingIntervalMsec,
+          isActive
         );
         return;
       }
@@ -629,23 +787,23 @@ const useTransceiverCtrl = (currentDate: Ref<Date>) => {
           plainBaseFreqs,
           adjustRx,
           adjustTx,
-          coordinator.autoTrackingIntervalMsec
+          coordinator.autoTrackingIntervalMsec,
+          isActive
         );
         return;
       }
     }
 
-    // サテライトモードがONの場合、ダウンリンク周波数をドップラーシフト補正して更新する
+    // SATELLITE／SPLITの場合、ダウンリンク周波数をドップラーシフト補正して更新する
     // Beacon中は、ビーコンのRx基準周波数を基準にする
-    // TODO: SPLITモードの場合のサーバ処理がないので、今はSPLITモードの時も何もしない
-    if (isSatelliteMode.value && execRxDopplerShiftCorrection.value) {
+    if (isTxRxSeparated.value && execRxDopplerShiftCorrection.value) {
       const rxBase = isBeaconMode.value ? beaconMgr.getBeaconRxBaseFreq() : rxBaseFreq.value;
-      await freqCoordinator.updateRxFreqWithDopplerShift(coordinator.autoTrackingIntervalMsec, rxBase);
+      await freqCoordinator.updateRxFreqWithDopplerShift(coordinator.autoTrackingIntervalMsec, rxBase, isActive);
     }
 
     // アップリンク周波数をドップラーシフト補正して更新する
     if (execTxDopplerShiftCorrection.value) {
-      await freqCoordinator.updateTxFreqByInvertingHeterodyne(coordinator.autoTrackingIntervalMsec);
+      await freqCoordinator.updateTxFreqByInvertingHeterodyne(coordinator.autoTrackingIntervalMsec, isActive);
     }
   }
 
@@ -667,6 +825,52 @@ const useTransceiverCtrl = (currentDate: Ref<Date>) => {
         ` 基準周波数:${getBaseFreqSum()}=${rxBaseFreq.value}+${txBaseFreq.value}`
     );
   }
+
+  /**
+   * 無線機設定の画面が開かれた場合に、Autoを停止し、サテライトモードをOffに戻す（Beacon中の場合はBeaconも停止する）
+   * MEMO: 無線機設定の画面を開くと無線機との接続が切断され、再接続後の無線機はOffになるため
+   */
+  async function resetForTransceiverSetting(): Promise<void> {
+    requestStopAuto();
+    await transitionQueue.run(async () => {
+      // トーンは、SATELLITE、SPLITで使用したバンド、VFOに設定されているため、モードをOffにする前にAutoを停止する
+      // MEMO: 無線機の後始末は、切断時にメイン側でも行われる。ここでは、画面の状態をそろえる
+      await execStopAutoMode();
+      await execChangeSatelliteMode(Constant.Transceiver.SatelliteMode.UNSET);
+    });
+  }
+
+  /**
+   * 無線機設定の画面が開かれた場合のイベントハンドラ
+   * @param waits 無線機との切断の前に、完了を待つ処理の追加先
+   */
+  function onTransceiverSettingOpened(waits: Promise<void>[]): void {
+    waits.push(resetForTransceiverSetting());
+  }
+
+  /**
+   * 衛星が選択された場合のイベントハンドラ
+   * Autoの開始処理中、開始の順番待ち中の場合は、AutoをOffのままにする（Auto On中の停止は、autoStoreの変更により行われる）
+   */
+  function onActiveSatSelected(): void {
+    coordinator.cancelStarting();
+    transitionQueue
+      .run(async () => {
+        if (autoStore.tranceiverAuto) {
+          await execStopAutoMode();
+        }
+      })
+      .catch((error: unknown) => {
+        AppRendererLogger.error(`衛星の選択時に、Autoの停止に失敗しました。${String(error)}`);
+      });
+  }
+
+  emitter.on(Constant.GlobalEvent.TRANSCEIVER_SETTING_OPENED, onTransceiverSettingOpened);
+  emitter.on(Constant.GlobalEvent.ACTIVE_SAT_SELECTED, onActiveSatSelected);
+  onUnmounted(() => {
+    emitter.off(Constant.GlobalEvent.TRANSCEIVER_SETTING_OPENED, onTransceiverSettingOpened);
+    emitter.off(Constant.GlobalEvent.ACTIVE_SAT_SELECTED, onActiveSatSelected);
+  });
 
   onMounted(async () => {
     // 無線機の設定を初期化する
@@ -690,6 +894,7 @@ const useTransceiverCtrl = (currentDate: Ref<Date>) => {
     void ApiTransceiver.onChangeTransceiverFrequency(async (res: ApiResponse<UplinkType | DownlinkType>) => {
       // Tx、またはRxの周波数をRST側に反映する（AutoOn処理中は、無線機からの不要なデータ受信を無視する）
       await recvFreqResolver.applyFromTransceiver(res, coordinator.isRecvProcSkip);
+      alignTxWithRecvRx(res);
     });
 
     // 無線機の運用モードのイベントハンドラ

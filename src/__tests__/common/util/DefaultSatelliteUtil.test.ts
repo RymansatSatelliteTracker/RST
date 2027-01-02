@@ -35,6 +35,22 @@ describe("DefaultSatelliteUtil", () => {
     expect(result[0].dopplerShiftMode).toBe(Constant.Transceiver.DopplerShiftMode.FIXED_SAT);
   });
 
+  it("SPLITモードを持たないデフォルト衛星情報はfalseに補完され、持つ場合は値が維持される", () => {
+    // 準備
+    const satellites = [
+      { satelliteId: 10, satelliteName: "TEST SAT", noradId: "25544", enableSatelliteMode: true },
+      { satelliteId: 11, satelliteName: "TEST SAT2", noradId: "25545", enableSplitMode: true },
+    ];
+
+    // 実行
+    const result = initializeDefaultSatellites(satellites as DefaultSatelliteType[]);
+
+    // 検証
+    expect(result[0].enableSatelliteMode).toBe(true);
+    expect(result[0].enableSplitMode).toBe(false);
+    expect(result[1].enableSplitMode).toBe(true);
+  });
+
   it("固定モードを持つデフォルト衛星情報は、その値が維持される", () => {
     // 準備
     const satellites = [{ satelliteId: 10, satelliteName: "TEST SAT", noradId: "25544", dopplerShiftMode: "FIXED_RX" }];

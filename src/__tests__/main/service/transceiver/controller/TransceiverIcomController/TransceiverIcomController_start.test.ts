@@ -30,7 +30,7 @@ describe("TransceiverIcomController.start / stop / isReady", () => {
     expect(ctx.serial().baudRate).toBe(19200);
   });
 
-  it("起動時に初期化コマンドを、VFO-A切替→トランシーブOn→周波数・モードの取得の順で送信すること", async () => {
+  it("起動時に初期化コマンドを、VFO-A切替→トランシーブOn→SPLIT Off→サテライトモードの取得→周波数・モードの取得の順で送信すること", async () => {
     ctx = createIcomContext();
     await ctx.controller.start();
 
@@ -39,6 +39,10 @@ describe("TransceiverIcomController.start / stop / isReady", () => {
       "0700",
       // トランシーブOn
       "1a05012701",
+      // SPLIT Off
+      "0f00",
+      // 無線機のサテライトモードを取得
+      "165a",
       // 周波数の取得（getFreqFromIcom）
       "03",
       // 周波数・運用モードの取得（getModeFromIcom）
@@ -52,11 +56,11 @@ describe("TransceiverIcomController.start / stop / isReady", () => {
     ]);
   });
 
-  it("起動時にサテライトモードOffのコマンドは送信されないこと（状態の初期値がOffのためスキップされる現状の挙動）", async () => {
+  it("起動時に無線機のサテライトモードがOffの場合は、サテライトモードOffのコマンドは送信されないこと", async () => {
     ctx = createIcomContext();
     await ctx.controller.start();
 
-    expect(ctx.sentBodies().some((body) => body.startsWith("165a"))).toBe(false);
+    expect(ctx.sentBodies().includes("165a00")).toBe(false);
   });
 
   it("起動時に取得した運用モードを、サテライトモードOffのためアップリンクとして通知すること", async () => {

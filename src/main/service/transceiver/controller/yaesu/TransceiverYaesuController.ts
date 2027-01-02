@@ -2,7 +2,7 @@ import Constant from "@/common/Constant.js";
 import I18nMsgs from "@/common/I18nMsgs.js";
 import type { AppConfigTransceiver } from "@/common/model/AppConfigModel.js";
 import { MessageModel } from "@/common/model/MessageModel.js";
-import type { DownlinkType, UplinkType } from "@/common/types/satelliteSettingTypes.js";
+import type { DownlinkType, SatelliteModeType, UplinkType } from "@/common/types/satelliteSettingTypes.js";
 import { ApiResponse, type I18nMsgItem } from "@/common/types/types.js";
 import TransceiverUtil from "@/common/util/TransceiverUtil.js";
 import { fireIpcEvent } from "@/main/main.js";
@@ -19,6 +19,7 @@ import TransceiverYaesuState, {
   type YaesuReqItem,
 } from "@/main/service/transceiver/controller/yaesu/TransceiverYaesuState.js";
 import AppMainLogger from "@/main/util/AppMainLogger.js";
+import CleanupUtil from "@/main/util/CleanupUtil.js";
 import I18nUtil4Main from "@/main/util/I18nUtil4Main.js";
 
 // 起動時に、無線機から一度も受信がない場合にタイムアウトとする時間（秒）
@@ -56,6 +57,8 @@ export default class TransceiverYaesuController extends TransceiverSerialControl
   private isStopping = false;
   // 実行中の停止処理（停止が重ねて呼ばれた場合に、1回にまとめる）
   private stopPromise: Promise<void> | null = null;
+  // Auto On中か（停止時に、Auto Offの処理が必要かの判定用）
+  private isAutoOn = false;
 
   /**
    * @param transceiverConfig 無線機設定
@@ -101,6 +104,7 @@ export default class TransceiverYaesuController extends TransceiverSerialControl
     this.io.reset();
     this.waitTimer.release();
     this.cycleCount = 0;
+    this.isAutoOn = false;
 
     // シリアルオープン
     await this.openSerial(this.stopBits);
@@ -165,9 +169,8 @@ export default class TransceiverYaesuController extends TransceiverSerialControl
       // ロック取得（実行中の処理の完了を待つ。待機の上限を超えた場合は、完了を待たずに切断する）
       await this.lock.acquire(-1);
 
-      // 無線機の終了処理（VFOの復帰、自動通知の無効化など）
       if (this.isReady()) {
-        await this.protocol.term(this.io);
+        await this.cleanupOnStop();
       }
 
       this.waitTimer.release();
@@ -175,6 +178,34 @@ export default class TransceiverYaesuController extends TransceiverSerialControl
     } finally {
       this.lock.release();
     }
+  }
+
+  /**
+   * 停止時の、無線機の後始末を行う（トーンOff→モードOff→プロトコルの終了処理の順）
+   * いずれかでエラーが起きた場合も、残りの処理と切断は必ず行う。
+   */
+  private async cleanupOnStop(): Promise<void> {
+    await CleanupUtil.runSteps([
+      {
+        name: "トーンのOff",
+        run: async () => {
+          if (this.isAutoOn) {
+            await this.autoOffExec();
+          }
+        },
+      },
+      {
+        name: "SPLITのOff",
+        run: async () => {
+          if (this.state.isTxRxSeparated) {
+            await this.protocol.setSplit(this.io, false);
+          }
+        },
+      },
+      // VFOの復帰、自動通知の無効化など
+      { name: "終了処理", run: () => this.protocol.term(this.io) },
+    ]);
+    this.state.satelliteMode = Constant.Transceiver.SatelliteMode.UNSET;
   }
 
   /**
@@ -223,6 +254,7 @@ export default class TransceiverYaesuController extends TransceiverSerialControl
       AppMainLogger.debug(
         `無線機Auto On処理を開始します。 Rx：${rxFreqHz}/${rxModeText} Tx：${txFreqHz}/${txModeText}`
       );
+      this.isAutoOn = true;
 
       // Rxの周波数、運用モードを設定する
       if (rxFreqHz) {
@@ -236,8 +268,8 @@ export default class TransceiverYaesuController extends TransceiverSerialControl
         await this.sendRx();
       }
 
-      // サテライトモードの場合は、Txの周波数、運用モード、トーンも設定する
-      if (this.state.isSatelliteMode && !this.isStopping) {
+      // サテライトモード、SPLITモードの場合は、Txの周波数、運用モード、トーンも設定する
+      if (this.state.isTxRxSeparated && !this.isStopping) {
         if (txFreqHz) {
           this.state.setReqTxFreqHz(txFreqHz, true);
         }
@@ -272,14 +304,22 @@ export default class TransceiverYaesuController extends TransceiverSerialControl
         return;
       }
 
-      AppMainLogger.debug(`無線機Auto Off処理を開始します。`);
-      // トーンOff
-      const { canWrite } = await this.checkVfo();
-      await this.setTone(null, canWrite);
-      AppMainLogger.debug(`無線機AutoをOffにしました。`);
+      await this.autoOffExec();
     } finally {
       this.lock.release();
     }
+  }
+
+  /**
+   * AutoOff（実行部）
+   */
+  private async autoOffExec(): Promise<void> {
+    AppMainLogger.debug(`無線機Auto Off処理を開始します。`);
+    this.isAutoOn = false;
+    // トーンOff
+    const { canWrite } = await this.checkVfo();
+    await this.setTone(null, canWrite);
+    AppMainLogger.debug(`無線機AutoをOffにしました。`);
   }
 
   /**
@@ -326,10 +366,10 @@ export default class TransceiverYaesuController extends TransceiverSerialControl
   }
 
   /**
-   * サテライトモード（SPLIT）を設定する
-   * @param {boolean} isSatelliteMode サテライトモード設定
+   * サテライトモードを設定する（SATELLITE、SPLITのいずれも、無線機のSPLIT機能で実現する）
+   * @param {SatelliteModeType} satelliteMode サテライトモード（未設定／SATELLITE／SPLIT）
    */
-  public override async setSatelliteMode(isSatelliteMode: boolean): Promise<boolean> {
+  public override async setSatelliteMode(satelliteMode: SatelliteModeType): Promise<boolean> {
     // シリアル未接続の場合は処理終了
     if (!this.isReady()) {
       AppMainLogger.warn("シリアル未接続のため、処理を終了します。");
@@ -337,11 +377,6 @@ export default class TransceiverYaesuController extends TransceiverSerialControl
       // レンダラ側へシリアルが未接続であることを通知（トースト表示される）
       this.fireSerialNotConnectedMsg();
       return false;
-    }
-
-    // 同じ値が既に設定されている場合はスキップ
-    if (this.state.isSatelliteMode === isSatelliteMode) {
-      return true;
     }
 
     try {
@@ -352,26 +387,35 @@ export default class TransceiverYaesuController extends TransceiverSerialControl
         return false;
       }
 
+      // 同じ値が既に設定されている場合はスキップ
+      // memo: 待っている間に、先に要求された切り替えで変わる場合があるため、ロックの取得後に判定する
+      if (this.state.satelliteMode === satelliteMode) {
+        return true;
+      }
+
       // サテライトモードの設定を保持する
-      const prevSatelliteMode = this.state.isSatelliteMode;
-      this.state.isSatelliteMode = isSatelliteMode;
+      const prevSatelliteMode = this.state.satelliteMode;
+      this.state.satelliteMode = satelliteMode;
+      const isTxRxSeparated = this.state.isTxRxSeparated;
 
       // 無線機に設定する
-      if (!(await this.protocol.setSplit(this.io, isSatelliteMode))) {
-        AppMainLogger.warn(`サテライトモードを無線機に設定できませんでした。 ${isSatelliteMode}`);
-        this.state.isSatelliteMode = prevSatelliteMode;
+      // memo: SATELLITEとSPLITの切り替えでは、無線機の状態は変わらないが、Rxの通知とTxの再送信のため、同じ処理を行う
+      if (!(await this.protocol.setSplit(this.io, isTxRxSeparated))) {
+        AppMainLogger.warn(`サテライトモードを無線機に設定できませんでした。 ${satelliteMode}`);
+        this.state.satelliteMode = prevSatelliteMode;
         return false;
       }
-      AppMainLogger.debug(`サテライトモード（RST→無線機） ${isSatelliteMode}`);
+      AppMainLogger.debug(`サテライトモード（RST→無線機） ${satelliteMode}`);
 
-      if (!isSatelliteMode) {
-        // VFOずれの検知、トーンの再試行は、サテライトモードOnの間のみ行う
-        this.state.isVfoShifted = false;
+      // VFOずれは、モードごとに判定の方法が異なるため、検知し直す
+      this.state.isVfoShifted = false;
+      if (!isTxRxSeparated) {
+        // トーンの再試行は、RxとTxを別々に扱うモードの間のみ行う
         this.state.pendingTone = null;
       }
 
-      // サテライトモードになった場合は、Txの周波数、運用モードを次の定期処理で必ず送信する
-      if (isSatelliteMode) {
+      // RxとTxを別々に扱うモードになった場合は、Txの周波数、運用モードを次の定期処理で必ず送信する
+      if (isTxRxSeparated) {
         this.state.resetLastSentTxFreqHz();
         if (this.state.getReqTxFreqHz()) {
           this.state.setReqTxFreqHz(this.state.getReqTxFreqHz(), true);
@@ -539,10 +583,10 @@ export default class TransceiverYaesuController extends TransceiverSerialControl
   }
 
   /**
-   * VFOずれの確認が必要な状態か（VFOを切り替えながら書き込む機種で、サテライトモードOnの場合のみ）
+   * VFOずれの確認が必要な状態か（VFOを切り替えながら書き込む機種で、SATELLITE、SPLITの場合のみ）
    */
   private isVfoCheckTarget(): boolean {
-    return this.state.isSatelliteMode && typeof this.protocol.isTransmitting === "function";
+    return this.state.isTxRxSeparated && typeof this.protocol.isTransmitting === "function";
   }
 
   /**
@@ -552,6 +596,12 @@ export default class TransceiverYaesuController extends TransceiverSerialControl
   private async checkVfo(): Promise<{ canWrite: boolean; rx: YaesuRxStatus | null }> {
     if (!this.isVfoCheckTarget()) {
       return { canWrite: true, rx: null };
+    }
+
+    // SPLITモードでは、送信中に読み取ったTxの周波数を、バンドの違いで区別できないため、受信中のみ読み取る
+    if (this.state.isSplitMode && (await this.protocol.isTransmitting?.(this.io)) !== false) {
+      AppMainLogger.debug(`送信中、または送信状態を取得できないため、無線機の読み取りと設定を見送ります。`);
+      return { canWrite: false, rx: null };
     }
 
     const rx = await this.protocol.readRx(this.io);
@@ -695,10 +745,10 @@ export default class TransceiverYaesuController extends TransceiverSerialControl
   }
 
   /**
-   * Txの周波数、運用モードの要求を、無線機へ送信する（サテライトモードの場合のみ）
+   * Txの周波数、運用モードの要求を、無線機へ送信する（SATELLITE、SPLITの場合のみ）
    */
   private async sendTx(): Promise<void> {
-    if (!this.state.isSatelliteMode || !this.state.isTxUpdate()) {
+    if (!this.state.isTxRxSeparated || !this.state.isTxUpdate()) {
       return;
     }
 
@@ -735,7 +785,7 @@ export default class TransceiverYaesuController extends TransceiverSerialControl
       } else {
         AppMainLogger.debug(`${this.comId}：Tx周波数（RST→無線機） ${freqHz}`);
         if (await this.sendReq("txFreq", () => this.protocol.setFreq(this.io, "TX", freqHz))) {
-          this.state.markTxFreqSent(freqHz);
+          this.state.markTxFreqSent(freqHz, this.roundFreq(freqHz));
         }
       }
     }
@@ -771,12 +821,12 @@ export default class TransceiverYaesuController extends TransceiverSerialControl
 
   /**
    * トーンを無線機に設定する
-   * サテライトモードOnで、設定できなかった場合は、保留し、定期処理で再試行する。
+   * SATELLITE、SPLITで、設定できなかった場合は、保留し、定期処理で再試行する。
    * @param canWrite 無線機へ書き込んでよいか
    */
   private async setTone(toneHz: number | null, canWrite: boolean): Promise<void> {
     const isDone = canWrite && (await this.protocol.setTone(this.io, toneHz));
-    this.state.pendingTone = !isDone && this.state.isSatelliteMode ? { toneHz } : null;
+    this.state.pendingTone = !isDone && this.state.isTxRxSeparated ? { toneHz } : null;
   }
 
   /**
@@ -877,7 +927,7 @@ export default class TransceiverYaesuController extends TransceiverSerialControl
 
   /**
    * 無線機から受信した周波数をレンダラ側へ通知する
-   * サテライトモードOffの場合はアップリンク、Onの場合はダウンリンクとして通知する。
+   * サテライトモードOffの場合はアップリンク、SATELLITE、SPLITの場合はダウンリンクとして通知する。
    */
   private notifyFreq(freqHz: number): void {
     if (!this.freqCallback) {
@@ -885,7 +935,7 @@ export default class TransceiverYaesuController extends TransceiverSerialControl
     }
 
     const res = new ApiResponse<UplinkType | DownlinkType>(true);
-    if (this.state.isSatelliteMode) {
+    if (this.state.isTxRxSeparated) {
       res.data = { downlinkHz: freqHz, downlinkMode: "" } as DownlinkType;
     } else {
       res.data = { uplinkHz: freqHz, uplinkMode: "" } as UplinkType;
@@ -895,7 +945,7 @@ export default class TransceiverYaesuController extends TransceiverSerialControl
 
   /**
    * 無線機から受信した運用モードをレンダラ側へ通知する
-   * サテライトモードOffの場合はアップリンク、Onの場合はダウンリンクとして通知する。
+   * サテライトモードOffの場合はアップリンク、SATELLITE、SPLITの場合はダウンリンクとして通知する。
    */
   private notifyMode(modeText: string): void {
     if (!this.modeCallback) {
@@ -903,7 +953,7 @@ export default class TransceiverYaesuController extends TransceiverSerialControl
     }
 
     const res = new ApiResponse<UplinkType | DownlinkType>(true);
-    if (this.state.isSatelliteMode) {
+    if (this.state.isTxRxSeparated) {
       res.data = { downlinkHz: null, downlinkMode: modeText } as DownlinkType;
     } else {
       res.data = { uplinkHz: null, uplinkMode: modeText } as UplinkType;

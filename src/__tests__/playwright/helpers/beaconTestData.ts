@@ -42,6 +42,7 @@ const makeFreqSetting = (beaconHz: number | null, enableSatelliteMode: boolean) 
   downlink3: { downlinkHz: null, downlinkMode: "" },
   beacon: { beaconHz, beaconMode: beaconHz === null ? "" : "CW" },
   enableSatelliteMode,
+  enableSplitMode: false,
   satelliteMode: Constant.Transceiver.TrackingMode.NORMAL,
   dopplerShiftMode: Constant.Transceiver.DopplerShiftMode.FIXED_SAT,
   toneHz: null,

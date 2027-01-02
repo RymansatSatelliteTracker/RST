@@ -231,25 +231,47 @@
           <v-col cols="4">
             <label class="label form__label">{{ I18nUtil.getMsg(I18nMsgs.G31_SATELLITE_MODE) }}</label>
           </v-col>
-          <v-col cols="2">
-            <v-checkbox-btn
-              v-model="form.enableSatelliteMode"
+          <v-col cols="8">
+            <v-radio-group
+              v-model="form.satelliteModeType"
+              inline
               hide-details
               density="compact"
-              :label="I18nUtil.getMsg(I18nMsgs.GCOM_ENABLED)"
-            ></v-checkbox-btn>
-          </v-col>
-          <v-col cols="6">
-            <v-radio-group v-model="form.satelliteMode" row hide-details density="compact">
+              data-testid="satellite-mode-type"
+            >
+              <v-radio
+                :value="Constant.Transceiver.SatelliteMode.UNSET"
+                class="radio"
+                :label="I18nUtil.getMsg(I18nMsgs.G31_SATELLITE_MODE_OFF)"
+              ></v-radio>
+              <v-radio
+                :value="Constant.Transceiver.SatelliteMode.SATELLITE"
+                class="radio"
+                :label="I18nUtil.getMsg(I18nMsgs.G31_SATELLITE_MODE_SATELLITE)"
+              ></v-radio>
+              <v-radio
+                :value="Constant.Transceiver.SatelliteMode.SPLIT"
+                class="radio"
+                :label="I18nUtil.getMsg(I18nMsgs.G31_SATELLITE_MODE_SPLIT)"
+              ></v-radio>
+            </v-radio-group>
+            <!-- トラッキングモード（SATELLITEの場合のみ選択可能） -->
+            <v-radio-group
+              v-model="form.satelliteMode"
+              inline
+              hide-details
+              density="compact"
+              data-testid="satellite-tracking-mode"
+            >
               <v-radio
                 :value="Constant.Transceiver.TrackingMode.NORMAL"
-                :disabled="!form.enableSatelliteMode"
+                :disabled="form.satelliteModeType !== Constant.Transceiver.SatelliteMode.SATELLITE"
                 class="radio"
                 :label="I18nUtil.getMsg(I18nMsgs.G31_NORMAL)"
               ></v-radio>
               <v-radio
                 :value="Constant.Transceiver.TrackingMode.REVERSE"
-                :disabled="!form.enableSatelliteMode"
+                :disabled="form.satelliteModeType !== Constant.Transceiver.SatelliteMode.SATELLITE"
                 class="radio"
                 :label="I18nUtil.getMsg(I18nMsgs.G31_REVERSE)"
               ></v-radio>

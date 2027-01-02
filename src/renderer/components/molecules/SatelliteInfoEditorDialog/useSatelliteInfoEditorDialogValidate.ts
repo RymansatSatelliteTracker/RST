@@ -1,4 +1,6 @@
+import Constant from "@/common/Constant.js";
 import I18nMsgs from "@/common/I18nMsgs.js";
+import TransceiverUtil from "@/common/util/TransceiverUtil.js";
 import { useValidate } from "@/renderer/common/hook/useValidate.js";
 import I18nUtil from "@/renderer/common/util/I18nUtil.js";
 import type SatelliteInfoEditorDialogForm from "@/renderer/components/molecules/SatelliteInfoEditorDialog/SatelliteInfoEditorDialogForm.js";
@@ -62,15 +64,24 @@ export function useSatelliteInfoEditorDialogValidate(enableNoradIdValidate: bool
       result = false;
       errors.value["beacon"] = I18nUtil.getMsg(I18nMsgs.CHK_ERR_NOT_ENTERED_BEACON);
     }
-    // サテライトモード時に選択されている周波数が未入力の場合はエラー
+    // SATELLITE／SPLITの選択時に、選択されている周波数が未入力の場合はエラー
     // 周波数だけが未入力でモードが入っている時はこの前でエラーとなるため、ここでは周波数が入っているかのみチェックする
-    if (form.enableSatelliteMode) {
+    if (form.satelliteModeType !== Constant.Transceiver.SatelliteMode.UNSET) {
+      const isSplit = form.satelliteModeType === Constant.Transceiver.SatelliteMode.SPLIT;
       // autoModeFreqTypeが1|2|3となっている前提の処理
       const uplinks = [form.uplink1Hz, form.uplink2Hz, form.uplink3Hz];
       const downlinks = [form.downlink1Hz, form.downlink2Hz, form.downlink3Hz];
-      if (!uplinks[form.autoModeUplinkFreq - 1] || !downlinks[form.autoModeDownlinkFreq - 1]) {
+      const uplinkHz = uplinks[form.autoModeUplinkFreq - 1];
+      const downlinkHz = downlinks[form.autoModeDownlinkFreq - 1];
+      if (!uplinkHz || !downlinkHz) {
         result = false;
-        errors.value["satelliteMode"] = I18nUtil.getMsg(I18nMsgs.CHK_ERR_SATELLITEMODE_REQUIRE_UPDOWN);
+        errors.value["satelliteMode"] = I18nUtil.getMsg(
+          isSplit ? I18nMsgs.CHK_ERR_SPLIT_REQUIRE_UPDOWN : I18nMsgs.CHK_ERR_SATELLITEMODE_REQUIRE_UPDOWN
+        );
+      } else if (isSplit && !TransceiverUtil.isSameAmateurBand(uplinkHz, downlinkHz)) {
+        // SPLITは同一バンド内での運用のため、バンドが異なる場合はエラー
+        result = false;
+        errors.value["satelliteMode"] = I18nUtil.getMsg(I18nMsgs.CHK_ERR_SPLIT_REQUIRE_SAME_BAND);
       }
     }
 

@@ -45,7 +45,7 @@ describe("TransceiverYaesuController（FT-991）", () => {
   async function startSatelliteMode() {
     ctx = createFt991Context();
     await ctx.start();
-    await ctx.run(ctx.controller.setSatelliteMode(true));
+    await ctx.run(ctx.controller.setSatelliteMode(Constant.Transceiver.SatelliteMode.SATELLITE));
     ctx.clear();
   }
 
@@ -300,7 +300,7 @@ describe("TransceiverYaesuController（FT-991）", () => {
     it("サテライトモードの切替で、FT3（SPLIT On）を送信し、現在の周波数・モードを、ダウンリンクとして通知すること", async () => {
       await startAndClear();
 
-      const res = await ctx.run(ctx.controller.setSatelliteMode(true));
+      const res = await ctx.run(ctx.controller.setSatelliteMode(Constant.Transceiver.SatelliteMode.SATELLITE));
 
       expect(res).toBe(true);
       expect(ctx.sentAscii()).toEqual(["FT3;", "IF;"]);
@@ -375,7 +375,7 @@ describe("TransceiverYaesuController（FT-991）", () => {
       await ctx.controller.setFreq({ uplinkHz: 145900000, uplinkMode: "" });
       await ctx.controller.setMode({ uplinkHz: null, uplinkMode: Constant.Transceiver.OpeMode.USB });
       await ctx.cycle();
-      await ctx.run(ctx.controller.setSatelliteMode(true));
+      await ctx.run(ctx.controller.setSatelliteMode(Constant.Transceiver.SatelliteMode.SATELLITE));
       ctx.clear();
 
       await ctx.cycle();
@@ -456,6 +456,47 @@ describe("TransceiverYaesuController（FT-991）", () => {
       await ctx.cycle();
 
       expect(ctx.sentAscii()).toEqual(swapOps("CT00;"));
+    });
+  });
+
+  describe("SPLIT（RxとTxが同じバンド）", () => {
+    it("FT3（SPLIT On）を送信し、Rx（VFO-A）とTx（VFO-B）を別々に設定すること", async () => {
+      ctx = createFt991Context();
+      await ctx.start();
+      ctx.clear();
+
+      const res = await ctx.run(ctx.controller.setSatelliteMode(Constant.Transceiver.SatelliteMode.SPLIT));
+      expect(res).toBe(true);
+      expect(ctx.sim.isSplit).toBe(true);
+      expect(ctx.freqData()).toEqual([{ downlinkHz: 145800000, downlinkMode: "" }]);
+
+      await ctx.controller.setFreq({ downlinkHz: 145825000, downlinkMode: "" });
+      await ctx.controller.setFreq({ uplinkHz: 145990000, uplinkMode: "" });
+      await ctx.cycle();
+      expect(ctx.sim.a.freqHz).toBe(145825000);
+      expect(ctx.sim.b.freqHz).toBe(145990000);
+    });
+
+    it("Rx（VFO-A）の通知はダウンリンクとして通知し、Tx（VFO-B）の通知は破棄すること", async () => {
+      ctx = createFt991Context();
+      await ctx.start();
+      await ctx.run(ctx.controller.setSatelliteMode(Constant.Transceiver.SatelliteMode.SPLIT));
+      ctx.clear();
+
+      await ctx.serial().emitRecvAscii("FB145990000;");
+      expect(ctx.freqCb).not.toHaveBeenCalled();
+      await ctx.serial().emitRecvAscii(ctx.sim.notifyFreqA(145810000));
+      expect(ctx.freqData()).toEqual([{ downlinkHz: 145810000, downlinkMode: "" }]);
+    });
+
+    it("Offにすると、SPLIT Offになること", async () => {
+      ctx = createFt991Context();
+      await ctx.start();
+      await ctx.run(ctx.controller.setSatelliteMode(Constant.Transceiver.SatelliteMode.SPLIT));
+
+      await ctx.run(ctx.controller.setSatelliteMode(Constant.Transceiver.SatelliteMode.UNSET));
+
+      expect(ctx.sim.isSplit).toBe(false);
     });
   });
 

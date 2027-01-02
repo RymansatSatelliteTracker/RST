@@ -28,7 +28,7 @@ export default class TransceiverSyncCoordinator {
    * Tx周波数変更時にRx周波数を同期する
    */
   public syncRxFrequency(newSatelliteMode: string, newTxFrequency: string): void {
-    if (newSatelliteMode === Constant.Transceiver.SatelliteMode.SATELLITE) {
+    if (this.isTxRxSeparated(newSatelliteMode)) {
       return;
     }
 
@@ -44,7 +44,7 @@ export default class TransceiverSyncCoordinator {
    * Rx周波数変更時にTx周波数を同期する
    */
   public syncTxFrequency(newSatelliteMode: string, newRxFrequency: string): void {
-    if (newSatelliteMode === Constant.Transceiver.SatelliteMode.SATELLITE) {
+    if (this.isTxRxSeparated(newSatelliteMode)) {
       return;
     }
 
@@ -60,7 +60,7 @@ export default class TransceiverSyncCoordinator {
    * Tx運用モード変更時にRx運用モードを同期する
    */
   public syncRxOpeMode(newSatelliteMode: string, newTxOpeMode: string): void {
-    if (newSatelliteMode === Constant.Transceiver.SatelliteMode.SATELLITE) {
+    if (this.isTxRxSeparated(newSatelliteMode)) {
       return;
     }
 
@@ -76,7 +76,7 @@ export default class TransceiverSyncCoordinator {
    * Rx運用モード変更時にTx運用モードを同期する
    */
   public syncTxOpeMode(newSatelliteMode: string, newRxOpeMode: string): void {
-    if (newSatelliteMode === Constant.Transceiver.SatelliteMode.SATELLITE) {
+    if (this.isTxRxSeparated(newSatelliteMode)) {
       return;
     }
 
@@ -86,5 +86,12 @@ export default class TransceiverSyncCoordinator {
     }
 
     this.state.txOpeMode.value = newRxOpeMode;
+  }
+
+  /**
+   * RxとTxを別々に扱うモード（SATELLITE／SPLIT）かどうかを返す
+   */
+  private isTxRxSeparated(satelliteMode: string): boolean {
+    return satelliteMode !== Constant.Transceiver.SatelliteMode.UNSET;
   }
 }

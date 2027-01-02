@@ -83,4 +83,15 @@ export default class TransceiverUtil {
 
     return "";
   }
+
+  /**
+   * 2つの周波数が同じアマチュアバンドかどうかを判定する
+   * @param {number} freq1 周波数1[単位:Hz]
+   * @param {number} freq2 周波数2[単位:Hz]
+   * @returns {boolean} いずれかがアマチュアバンドの範囲外の場合はfalseを返す
+   */
+  public static isSameAmateurBand(freq1: number, freq2: number): boolean {
+    const band = TransceiverUtil.analizeAmateurBandRange(freq1);
+    return band !== "" && band === TransceiverUtil.analizeAmateurBandRange(freq2);
+  }
 }

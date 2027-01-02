@@ -53,6 +53,7 @@ import ApiTransceiver from "@/renderer/api/ApiTransceiver.js";
 import I18nUtil from "@/renderer/common/util/I18nUtil.js";
 import { refreshCurrentTransceiverDevice } from "@/renderer/components/molecules/OpeModeSelect/useCurrentTransceiverDevice.js";
 import { useStoreAutoState } from "@/renderer/store/useStoreAutoState.js";
+import emitter from "@/renderer/util/EventBus.js";
 import { ref, useTemplateRef, watch } from "vue";
 import type { ComponentExposed } from "vue-component-type-helpers";
 import TransceiverBegavior from "./TransceiverBegavior/TransceiverBegavior.vue";
@@ -89,6 +90,18 @@ watch(isShow, async (newValue) => {
   // 無線機のAutoをOffにする
   // memo: AutoがOnの場合は、シリアルを繋ぎに行ってしまうため、設定画面を表示する際はOffにする必要がある
   autoStore.tranceiverAuto = false;
+
+  // メイン画面のAutoの停止処理を行い、サテライトモードをOffに戻す
+  // memo: 切断時と再接続時に、無線機のSPLITとSATELLITEがOffになるため、画面の表示と食い違わないようにする
+  // memo: 無線機のトーンなどをOffにしてから切断するため、完了を待つ
+  const waits: Promise<void>[] = [];
+  emitter.emit(Constant.GlobalEvent.TRANSCEIVER_SETTING_OPENED, waits);
+  await Promise.allSettled(waits);
+
+  // 待つ間に画面が閉じられた場合は、再接続が始まっているため、切断しない
+  if (!isShow.value) {
+    return;
+  }
 
   // 接続中のシリアルは切断する
   await ApiSirial.close();

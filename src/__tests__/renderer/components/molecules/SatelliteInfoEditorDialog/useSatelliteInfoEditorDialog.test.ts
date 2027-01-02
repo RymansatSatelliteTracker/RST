@@ -174,4 +174,70 @@ describe("useSatelliteInfoEditorDialog", () => {
     // 検証
     expect(target.satelliteMode).toBe(Constant.Transceiver.TrackingMode.REVERSE);
   });
+
+  const { UNSET, SATELLITE, SPLIT } = Constant.Transceiver.SatelliteMode;
+
+  it.each([
+    { enableSatelliteMode: false, enableSplitMode: false, expected: UNSET },
+    { enableSatelliteMode: true, enableSplitMode: false, expected: SATELLITE },
+    { enableSatelliteMode: false, enableSplitMode: true, expected: SPLIT },
+    // 設定ファイルの手動編集などで両方trueの場合は、SATELLITEとして扱う
+    { enableSatelliteMode: true, enableSplitMode: true, expected: SATELLITE },
+    // SPLIT対応前に保存された設定
+    { enableSatelliteMode: false, enableSplitMode: undefined, expected: UNSET },
+    { enableSatelliteMode: true, enableSplitMode: undefined, expected: SATELLITE },
+  ])(
+    "保存項目（SATELLITE：$enableSatelliteMode、SPLIT：$enableSplitMode）はフォームで「$expected」になる",
+    ({ enableSatelliteMode, enableSplitMode, expected }) => {
+      // 準備
+      const appConfigSat = new AppConfigSatellite();
+      const defSat = createDefaultSatellite(123, "ISS", "25544");
+      for (const sat of [appConfigSat, defSat]) {
+        sat.enableSatelliteMode = enableSatelliteMode;
+        sat.enableSplitMode = enableSplitMode as boolean;
+      }
+      const appConfigForm = new SatelliteInfoEditorDialogForm();
+      const defSatForm = new SatelliteInfoEditorDialogForm();
+      const { transformAppConfigToForm, transformDefSatToForm } = useSatelliteInfoEditorDialog();
+
+      // 実行
+      transformAppConfigToForm(appConfigForm, appConfigSat);
+      transformDefSatToForm(defSatForm, defSat);
+
+      // 検証
+      expect(appConfigForm.satelliteModeType).toBe(expected);
+      expect(defSatForm.satelliteModeType).toBe(expected);
+    }
+  );
+
+  it.each([
+    { mode: UNSET, enableSatelliteMode: false, enableSplitMode: false },
+    { mode: SATELLITE, enableSatelliteMode: true, enableSplitMode: false },
+    { mode: SPLIT, enableSatelliteMode: false, enableSplitMode: true },
+  ])(
+    "フォームの「$mode」は、SATELLITE：$enableSatelliteMode、SPLIT：$enableSplitModeで保存される",
+    ({ mode, enableSatelliteMode, enableSplitMode }) => {
+      // 準備
+      const form = new SatelliteInfoEditorDialogForm();
+      form.satelliteModeType = mode;
+      const appConfigSat = new AppConfigSatellite();
+      const defSat = createDefaultSatellite(123, "ISS", "25544");
+      // 変更前の値が残らないことを確認するため、反対の値を設定しておく
+      for (const sat of [appConfigSat, defSat]) {
+        sat.enableSatelliteMode = !enableSatelliteMode;
+        sat.enableSplitMode = !enableSplitMode;
+      }
+      const { transformFormToAppConfig, transformFormToRepoFrequencySatellite } = useSatelliteInfoEditorDialog();
+
+      // 実行
+      transformFormToAppConfig(appConfigSat, form);
+      transformFormToRepoFrequencySatellite(defSat, form);
+
+      // 検証
+      for (const sat of [appConfigSat, defSat]) {
+        expect(sat.enableSatelliteMode).toBe(enableSatelliteMode);
+        expect(sat.enableSplitMode).toBe(enableSplitMode);
+      }
+    }
+  );
 });

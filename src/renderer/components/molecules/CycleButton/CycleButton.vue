@@ -11,7 +11,6 @@ import { ref, watch } from "vue";
 
 const mode = defineModel<string>("mode", { required: true, default: "" });
 const modeRange = defineModel<string[]>("modeRange", { default: () => ["", ""], required: true });
-const emit = defineEmits(["update:mode"]);
 
 const mainText = ref<string>("");
 const subText = ref<string>("");
@@ -34,21 +33,19 @@ watch(
         btnClass.value = "btn_on";
         subTextClass.value = "grayed_out_on";
         break;
-      // TODO SPLITモード未対応のため一旦btn_off、grayed_out_offで対応
       case modeRange.value[1]:
         mainText.value = modeRange.value[1];
         subText.value = modeRange.value[0];
-        btnClass.value = "btn_off";
-        subTextClass.value = "grayed_out_off";
+        btnClass.value = "btn_on";
+        subTextClass.value = "grayed_out_on";
         break;
       default:
         mainText.value = modeRange.value[0];
         subText.value = modeRange.value[1];
         btnClass.value = "btn_off";
         subTextClass.value = "grayed_out_off";
-        return;
+        break;
     }
-    emit("update:mode", mode.value);
   },
   { immediate: true }
 );
@@ -56,7 +53,7 @@ watch(
  * ボタンクリック
  */
 function btnClick(btnmode: string) {
-  // 次のモードを取得する
+  // 次のモードに変更する（親へは、defineModelのupdate:modeで、Offの場合も含めて1回ずつ通知される）
   mode.value = getNextMode(btnmode);
 }
 </script>

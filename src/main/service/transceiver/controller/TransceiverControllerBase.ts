@@ -1,5 +1,5 @@
 import I18nMsgs from "@/common/I18nMsgs.js";
-import type { DownlinkType, UplinkType } from "@/common/types/satelliteSettingTypes.js";
+import type { DownlinkType, SatelliteModeType, UplinkType } from "@/common/types/satelliteSettingTypes.js";
 import { ApiResponse } from "@/common/types/types.js";
 
 /**
@@ -56,9 +56,9 @@ export default abstract class TransceiverControllerBase {
 
   /**
    * 無線機に送信するサテライトモードを設定する
-   * @param {boolean} isSatelliteMode サテライトモード設定
+   * @param {SatelliteModeType} satelliteMode サテライトモード（未設定／SATELLITE／SPLIT）
    */
-  public abstract setSatelliteMode(isSatelliteMode: boolean): Promise<boolean>;
+  public abstract setSatelliteMode(satelliteMode: SatelliteModeType): Promise<boolean>;
 
   /**
    * 無線機の周波数を呼び出し側に伝播させるためのコールバックを設定する

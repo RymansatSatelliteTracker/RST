@@ -2,16 +2,19 @@ import CommonUtil from "@/common/CommonUtil.js";
 import Constant from "@/common/Constant.js";
 import I18nMsgs from "@/common/I18nMsgs.js";
 import type { AppConfigModel } from "@/common/model/AppConfigModel.js";
+import type { SatelliteModeType } from "@/common/types/satelliteSettingTypes.js";
 import type { I18nMsgItem } from "@/common/types/types.js";
 import TransceiverUtil from "@/common/util/TransceiverUtil.js";
 import ApiAppConfig from "@/renderer/api/ApiAppConfig.js";
 import ApiTransceiver from "@/renderer/api/ApiTransceiver.js";
 import I18nUtil from "@/renderer/common/util/I18nUtil.js";
 import type TransceiverBaseFreqMgr from "@/renderer/components/organisms/TransceiverCtrl/managers/TransceiverBaseFreqMgr.js";
+import TransceiverTrackingSession from "@/renderer/components/organisms/TransceiverCtrl/managers/TransceiverTrackingSession.js";
 import type TransceiverModeSettingResolver from "@/renderer/components/organisms/TransceiverCtrl/resolvers/TransceiverModeSettingResolver.js";
 import type { ModeResolvedState } from "@/renderer/components/organisms/TransceiverCtrl/resolvers/TransceiverModeSettingResolver.js";
 import ActiveSatServiceHub from "@/renderer/service/ActiveSatServiceHub.js";
 import type { useStoreAutoState } from "@/renderer/store/useStoreAutoState.js";
+import AppRendererLogger from "@/renderer/util/AppRendererLogger.js";
 import emitter from "@/renderer/util/EventBus.js";
 import type { Ref } from "vue";
 
@@ -80,6 +83,15 @@ export default class TransceiverModeCoordinator {
   /** ドップラーシフト自動追尾インターバル（ミリ秒） */
   private _autoTrackingIntervalMsec = 1000;
 
+  /**
+   * Autoモードを開始し、まだ停止処理を行っていないか
+   * MEMO: 衛星の切り替えや無線機設定の画面では、先にautoStoreがOffに変更されるため、停止処理の要否を別に判定する
+   */
+  private isAutoStarted = false;
+
+  /** Autoモードの開始処理中か */
+  private isStarting = false;
+
   /** アクティブ衛星のNoradId */
   private _currentNoradId = "";
 
@@ -93,6 +105,7 @@ export default class TransceiverModeCoordinator {
    * @param baseFreqMgr - 基準周波数管理クラス
    * @param onCalcBaseFreqWithAdjust - 補正値を反映した基準周波数を再算出するコールバック
    * @param onStartUpdateFreqInterval - 周波数更新インターバルを開始するコールバック
+   * @param trackingSession - 追尾の有効期間の管理（Autoの開始・停止で更新する）
    */
   public constructor(
     private state: ModeCoordinatorState,
@@ -100,7 +113,8 @@ export default class TransceiverModeCoordinator {
     private modeSettingResolver: TransceiverModeSettingResolver,
     private baseFreqMgr: TransceiverBaseFreqMgr,
     private onCalcBaseFreqWithAdjust: () => void,
-    private onStartUpdateFreqInterval: (intervalMs: number) => void | Promise<void>
+    private onStartUpdateFreqInterval: (intervalMs: number) => void | Promise<void>,
+    private trackingSession: TransceiverTrackingSession = new TransceiverTrackingSession()
   ) {}
 
   /**
@@ -154,44 +168,88 @@ export default class TransceiverModeCoordinator {
    * 周波数更新タイマIDを設定する（useTransceiverCtrl側からsetIntervalの結果を渡す）
    */
   public setTimerId(id: NodeJS.Timeout | null): void {
+    // 複数のタイマが動かないようにする
+    if (this.timerId) {
+      clearInterval(this.timerId);
+    }
     this.timerId = id;
   }
 
   /**
    * Autoモードを開始する
+   * 成功した場合は、autoStoreをOnにする
    * @param options Autoモード開始のオプション
-   * @returns {Promise<boolean>} 成功した場合はtrue
+   * @returns {Promise<boolean>} 成功した場合はtrue（途中で取り消された場合、エラーが起きた場合はfalse）
    */
   public async startAutoMode(options: StartAutoModeOptions = {}): Promise<boolean> {
-    // Autoモード開始の事前条件をチェック
-    if (!(await this.validateAutoModeStart())) {
-      return false;
-    }
-
-    // 周波数更新準備を行う（更新間隔の取得と既存タイマ停止）
-    await this.prepareAutoTracking();
-
-    // AutoOn時は受信処理をスキップする（AutoOn処理中のモード変更などにおける無線機からの不要なデータ受信を無視する）
-    this._isRecvProcSkip = true;
+    // 周波数の更新を停止
+    // MEMO: 停止されていない場合があるので、複数のタイマが発動することをガード
+    // MEMO: AutoOn時の周波数の初期設定中に、ドップラーシフトの周波数更新が競合するため、停止後に以降の処理を行う必要がある
+    this.stopUpdateFreq();
+    // 以降で追尾の有効期間が更新された場合は、開始を取り消されたとみなす
+    const isActive = this.trackingSession.capture();
+    this.isStarting = true;
     try {
-      return await this.execStartAutoMode(options);
+      // Autoモード開始の事前条件をチェック
+      if (!(await this.validateAutoModeStart())) {
+        return false;
+      }
+
+      // 周波数の更新インターバルを取得
+      this._autoTrackingIntervalMsec = await this.fetchAutoTrackingIntervalMsec();
+
+      // AutoOn時は受信処理をスキップする（AutoOn処理中のモード変更などにおける無線機からの不要なデータ受信を無視する）
+      this._isRecvProcSkip = true;
+      const isStarted = isActive() && (await this.execStartAutoMode(options, isActive));
+
+      if (!isActive()) {
+        // 無線機にAutoの開始を連携した後の場合は、停止処理を行う
+        if (this.isAutoStarted) {
+          await this.execStopAutoMode();
+        }
+        return false;
+      }
+      if (isStarted) {
+        // 取り消しの確認と同時に設定する（取り消された後に、Onに戻さないため）
+        this.autoStore.tranceiverAuto = true;
+        // 更新インターバルごとに周波数を更新するタイマを開始する
+        void this.onStartUpdateFreqInterval(this._autoTrackingIntervalMsec);
+      }
+      return isStarted;
+    } catch (e) {
+      AppRendererLogger.error(`Autoの開始に失敗しました。${String(e)}`);
+      // 無線機にAutoの開始を連携した後の可能性がある場合は、停止処理を行う
+      if (this.isAutoStarted) {
+        await this.execStopAutoMode();
+      }
+      return false;
     } finally {
       // 開始に失敗した場合も含めて、受信処理スキップを必ず解除する
       this._isRecvProcSkip = false;
+      this.isStarting = false;
+    }
+  }
+
+  /**
+   * Autoモードの開始処理中の場合に、取り消す（開始処理は、falseを返して終了する）
+   */
+  public cancelStarting(): void {
+    if (this.isStarting) {
+      this.trackingSession.renew();
     }
   }
 
   /**
    * Autoモードを開始する（実行部）
    * @param options Autoモード開始のオプション
+   * @param isActive 取り消されていない場合にtrueを返す関数
    * @returns {Promise<boolean>} 成功した場合はtrue
    */
-  private async execStartAutoMode(options: StartAutoModeOptions): Promise<boolean> {
+  private async execStartAutoMode(options: StartAutoModeOptions, isActive: () => boolean): Promise<boolean> {
     const { applyDopplerShiftMode = true, onBeforeAutoOn } = options;
 
-    // アクティブ衛星のNoradIdを保持する
-    this._currentNoradId = this.getActiveSatNorad();
-
+    // MEMO: 保持しているNoradIdは、ここでは更新しない。ActiveSatServiceHubは、衛星を差し替えてから通知するまでに時間がかかるため、
+    //       その間に更新すると、通知を受けたときに衛星の変更と判定できず、補正値のリセットなどが行われない
     // Autoモード移行前の周波数を保持する
     this.saveFreqInAutoModeStart();
 
@@ -199,8 +257,8 @@ export default class TransceiverModeCoordinator {
     const transceiverSetting = this.getActiveSatTransceiverSetting();
 
     // サテライトモードを設定して無線機へ反映する
-    const result = await this.applySatelliteModeAtAutoStart(transceiverSetting.satelliteMode);
-    if (!result) {
+    const result = await this.applySatelliteModeAtAutoStart(this.resolveSatelliteModeAtAutoStart(transceiverSetting));
+    if (!result || !isActive()) {
       return false;
     }
 
@@ -219,9 +277,15 @@ export default class TransceiverModeCoordinator {
     // 基準周波数更新とドップラーシフトフラグ初期化を行う
     this.prepareBaseFreqAndDopplerFlagsAtAutoStart();
 
+    // ここから先で失敗した場合、取り消された場合は、停止処理が必要になる
+    this.isAutoStarted = true;
+
     // 無線機へAuto開始を連携する前の処理（Beaconの引き継ぎなど）
     if (onBeforeAutoOn) {
       await onBeforeAutoOn();
+      if (!isActive()) {
+        return false;
+      }
     }
 
     // Auto開始をメイン側に連携する
@@ -232,9 +296,6 @@ export default class TransceiverModeCoordinator {
       this.state.rxOpeMode.value,
       transceiverSetting.toneHz
     );
-
-    // 更新インターバルごとに周波数を更新するタイマを開始する
-    void this.onStartUpdateFreqInterval(this._autoTrackingIntervalMsec);
 
     return true;
   }
@@ -267,19 +328,6 @@ export default class TransceiverModeCoordinator {
   }
 
   /**
-   * 周波数追尾の事前準備を行う
-   */
-  private async prepareAutoTracking(): Promise<void> {
-    // 周波数の更新インターバルを取得
-    this._autoTrackingIntervalMsec = await this.fetchAutoTrackingIntervalMsec();
-
-    // 周波数の更新を停止
-    // MEMO: 停止されていない場合があるので、複数のタイマが発動することをガード
-    // MEMO: AutoOn時の周波数の初期設定中に、ドップラーシフトの周波数更新が競合するため、停止後に以降の処理を行う必要がある
-    await this.stopUpdateFreq();
-  }
-
-  /**
    * Autoモード移行前の周波数を保持する
    */
   private saveFreqInAutoModeStart(): void {
@@ -288,22 +336,75 @@ export default class TransceiverModeCoordinator {
   }
 
   /**
+   * Auto開始時のサテライトモードを、衛星設定から決定する
+   */
+  private resolveSatelliteModeAtAutoStart(
+    transceiverSetting: ReturnType<ActiveSatServiceHub["getActiveSatTransceiverSetting"]>
+  ): SatelliteModeType {
+    if (transceiverSetting.satelliteMode) {
+      return Constant.Transceiver.SatelliteMode.SATELLITE;
+    }
+    if (!transceiverSetting.splitMode) {
+      return Constant.Transceiver.SatelliteMode.UNSET;
+    }
+
+    // 上り/下りが同一バンドでない場合は、SPLITにせず通知する
+    // MEMO: 衛星設定の画面では入力エラーになるため、設定ファイルを直接編集した場合などが該当する
+    const uplinkHz = transceiverSetting.uplink?.uplinkHz ?? 0;
+    const downlinkHz = transceiverSetting.downlink?.downlinkHz ?? 0;
+    if (!TransceiverUtil.isSameAmateurBand(uplinkHz, downlinkHz)) {
+      emitter.emit(Constant.GlobalEvent.NOTICE_INFO, I18nUtil.getMsg(I18nMsgs.TRANSCEIVER_SPLIT_BAND_MISMATCH));
+      return Constant.Transceiver.SatelliteMode.UNSET;
+    }
+
+    return Constant.Transceiver.SatelliteMode.SPLIT;
+  }
+
+  /**
    * Auto開始時にサテライトモードを更新し、無線機へ反映する
    */
-  private async applySatelliteModeAtAutoStart(enableSatelliteMode: boolean): Promise<boolean> {
-    // 有効だったらサテライトモードを設定する
-    this.state.satelliteMode.value = enableSatelliteMode
-      ? Constant.Transceiver.SatelliteMode.SATELLITE
-      : Constant.Transceiver.SatelliteMode.UNSET;
+  private async applySatelliteModeAtAutoStart(newMode: SatelliteModeType): Promise<boolean> {
+    this.state.satelliteMode.value = newMode;
 
     // 無線機にサテライトモードを設定する
-    // MEMO: satelliteMode.valueの更新時にwatchで isSatelliteMode.value が更新されるが、非同期でAPI呼び出しが行われる。
-    //       サテライトモードの変更時に無線機のモード取得が行われるが、
-    //       AutoOn時の無線機へのモード設定と同期が取れず、AutoOn時のモード設定が反映されない場合がある為、
-    //       ここで明示的、同期的にサテライトモードを設定する。
-    return await ApiTransceiver.setSatelliteMode(
-      this.state.satelliteMode.value === Constant.Transceiver.SatelliteMode.SATELLITE
+    // MEMO: サテライトモードの変更時に無線機のモード取得が行われるため、完了を待ってから、AutoOn時のモード設定を行う
+    const result = await this.sendSatelliteMode(newMode);
+
+    // SPLIT、SATELLITEを設定できなかった場合（非対応機種、送信中など）は、画面のモードをOffに戻して通知する
+    if (!result && newMode !== Constant.Transceiver.SatelliteMode.UNSET) {
+      await this.resetFailedSatelliteMode(newMode);
+      return false;
+    }
+
+    return result;
+  }
+
+  /**
+   * サテライトモードを無線機に設定する
+   * @returns 設定できなかった場合（エラーが起きた場合を含む）はfalse
+   */
+  public async sendSatelliteMode(newMode: SatelliteModeType): Promise<boolean> {
+    try {
+      return await ApiTransceiver.setSatelliteMode(newMode);
+    } catch (e) {
+      AppRendererLogger.error(`サテライトモードの設定に失敗しました。${String(e)}`);
+      return false;
+    }
+  }
+
+  /**
+   * SPLIT、SATELLITEを無線機に設定できなかった場合に、画面と無線機のモードをOffに戻して通知する
+   * @param failedMode 設定できなかったモード
+   */
+  public async resetFailedSatelliteMode(failedMode: SatelliteModeType): Promise<void> {
+    this.state.satelliteMode.value = Constant.Transceiver.SatelliteMode.UNSET;
+    const isSplit = failedMode === Constant.Transceiver.SatelliteMode.SPLIT;
+    this.emitNoticeAndFail(
+      Constant.GlobalEvent.NOTICE_ERR,
+      isSplit ? I18nMsgs.TRANSCEIVER_SPLIT_FAILED : I18nMsgs.TRANSCEIVER_SATELLITE_FAILED
     );
+    // 無線機が前のモード（SATELLITEなど）のままの場合があるため、Offにする
+    await this.sendSatelliteMode(Constant.Transceiver.SatelliteMode.UNSET);
   }
 
   /**
@@ -335,36 +436,55 @@ export default class TransceiverModeCoordinator {
 
   /**
    * Autoモードを停止する
+   * 停止した場合は、autoStoreをOffにする
    */
   public async stopAutoMode(): Promise<void> {
     // AutoOnでない場合は何もしない
-    if (!this.autoStore.tranceiverAuto) {
+    if (!this.autoStore.tranceiverAuto && !this.isAutoStarted) {
       return;
     }
 
-    // Auto終了をメイン側に連携する
-    await ApiTransceiver.transceiverAutoOff();
-
-    // Autoモードの周波数更新を停止する
-    await this.stopUpdateFreq();
-
-    // Autoモード移行前の周波数を復元する
-    this.restoreSavedFreq();
+    await this.execStopAutoMode();
   }
 
   /**
-   * Autoモードの周波数更新タイマを停止する
+   * Autoモードを停止する（実行部）
    */
-  public async stopUpdateFreq(): Promise<boolean> {
+  private async execStopAutoMode(): Promise<void> {
+    this.isAutoStarted = false;
+
+    // Autoモードの周波数更新を停止する
+    this.stopUpdateFreq();
+
+    // Auto終了をメイン側に連携する
+    // MEMO: 失敗した場合も、画面の状態は必ず戻す（無線機のトーンは、切断時の後始末でもOffになる）
+    try {
+      await ApiTransceiver.transceiverAutoOff();
+    } catch (e) {
+      AppRendererLogger.error(`無線機のAuto Offに失敗しました。${String(e)}`);
+    }
+
+    // Autoモード移行前の周波数を復元する
+    this.restoreSavedFreq();
+
+    // 呼び出し元によらず、停止した後にAuto Onの表示が残らないようにする
+    this.autoStore.tranceiverAuto = false;
+  }
+
+  /**
+   * Autoモードの周波数更新を停止する
+   * 実行中の周波数更新は無効になり、本メソッドの呼び出し後に、画面と無線機に反映されることはない。
+   * @returns タイマを停止した場合はtrue
+   */
+  public stopUpdateFreq(): boolean {
+    this.trackingSession.renew();
+
     if (!this.timerId) {
       return false;
     }
 
     clearInterval(this.timerId);
     this.timerId = null;
-
-    // 本メソッド呼び出し後に周波数更新が動かないことを保証するため、周波数更新のインターバルと同じ時間だけ待機する
-    await CommonUtil.sleep(this._autoTrackingIntervalMsec);
 
     return true;
   }
