@@ -8,6 +8,8 @@ export default defineConfig({
   // そのためworkerを1つに固定し、テストファイル間も直列実行にする。
   workers: 1,
   use: {
+    // ウィンドウを表示せずに実行する（--headed で表示する）
+    // MEMO: Electronには直接効かないため、fixtures.ts で参照してアプリに伝える
     headless: true,
   },
   expect: {

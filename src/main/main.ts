@@ -17,6 +17,7 @@ import AppMainLogger from "@/main/util/AppMainLogger.js";
 import AppWindowUtil from "@/main/util/AppWindowUtil.js";
 import AppZoomUtil from "@/main/util/AppZoomUtil.js";
 import CleanupUtil from "@/main/util/CleanupUtil.js";
+import E2eWindowUtil from "@/main/util/E2eWindowUtil.js";
 import { BrowserWindow, Menu, app } from "electron";
 import * as path from "path";
 
@@ -142,6 +143,8 @@ if (EnvUtil.isDev()) {
 function createWindow() {
   // 前回終了時のウィンドウ位置とサイズを取得
   const bounds = AppWindowUtil.getWindowBounds();
+  // ウィンドウを表示しないか（E2Eテストのみ）
+  const isHeadless = E2eWindowUtil.isHeadless();
 
   // Create the browser window.
   const mainWindow = new BrowserWindow({
@@ -150,6 +153,7 @@ function createWindow() {
     y: bounds.y,
     width: bounds.width,
     height: bounds.height,
+    show: !isHeadless,
     // ウィンドウ左上のアイコン（Windows）
     icon: path.join(app.getAppPath(), "public", "assets", "rst.ico"),
     webPreferences: {
@@ -159,6 +163,11 @@ function createWindow() {
       contextIsolation: true,
       // 一旦、サンドボックスは無効にしておく（preloadでapiHandler.tsをインポートしたいので）
       sandbox: false,
+      // 非表示で起動する場合に、タイマーや描画が抑制されないようにする（通常は既定値のtrue）
+      backgroundThrottling: !isHeadless,
+      // 非表示で起動する場合は、オフスクリーンで描画する（通常は既定値のfalse）
+      // MEMO: show: false だけでは、Playwrightのクリックなどの操作が1回あたり1秒以上かかるため
+      offscreen: isHeadless,
       preload: path.join(import.meta.dirname, "./preload.js"),
     },
   });
@@ -175,7 +184,8 @@ function createWindow() {
   });
 
   // ウインドウの最大化状態を反映する
-  if (bounds.isMaximized) {
+  // MEMO: maximize() は非表示のウィンドウも表示するため、非表示で起動する場合は呼ばない
+  if (bounds.isMaximized && !isHeadless) {
     mainWindow.maximize();
   }
 

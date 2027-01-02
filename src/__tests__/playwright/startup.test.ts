@@ -15,6 +15,12 @@ test.describe("起動", () => {
     expect(height).toBeGreaterThan(0);
   });
 
+  test("ウィンドウの表示状態が、headlessの指定と一致する", async ({ electronApp, page, headless }) => {
+    await page.waitForLoadState("load");
+    const browserWindowHandle = (await electronApp.browserWindow(page)) as JSHandle<BrowserWindow>;
+    expect(await browserWindowHandle.evaluate((browserWindow) => browserWindow.isVisible())).toBe(!headless);
+  });
+
   test("地図タイルの表示", async ({ page }) => {
     // パッケージ化せずに起動した場合も、地図タイル（dist/tiles）が読み込まれることを確認する
     // memo: Leafletは、読み込みが完了したタイル画像に leaflet-tile-loaded を付与する

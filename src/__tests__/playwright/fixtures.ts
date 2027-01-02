@@ -71,7 +71,7 @@ export const test = base.extend<{
 }>({
   // 起動前に用意するテストデータ（test.use で指定する。未指定の場合は衛星なしの基本の設定で起動する）
   testData: [{ appConfig: makeBaseAppConfig() }, { option: true }],
-  electronApp: async ({ testData }, use) => {
+  electronApp: async ({ testData, headless }, use) => {
     // 一時ディレクトリにテストデータを置き、アプリのユーザデータディレクトリとして起動する
     const userDataDir = createUserDataDir(testData);
 
@@ -81,6 +81,12 @@ export const test = base.extend<{
     const env = { ...process.env } as Record<string, string>;
     delete env.ELECTRON_RUN_AS_NODE;
     env.RST_E2E_USER_DATA_DIR = userDataDir;
+    // 既定ではウィンドウを表示しない（--headed を指定した場合は表示する）
+    // MEMO: Playwright の headless は Electron には効かないため、環境変数でアプリに伝える
+    delete env.RST_E2E_HEADLESS;
+    if (headless) {
+      env.RST_E2E_HEADLESS = "1";
+    }
 
     try {
       const electronApp = await _electron.launch({
