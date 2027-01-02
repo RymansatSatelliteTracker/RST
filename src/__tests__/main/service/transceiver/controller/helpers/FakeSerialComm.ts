@@ -17,6 +17,8 @@ export default class FakeSerialComm {
   public static failSend: ((sent: Uint8Array) => boolean) | null = null;
   // 応答を遅延させる時間（ミリ秒）。0の場合は、マイクロタスクで注入する
   public static replyDelayMs = 0;
+  // 切断にかかる時間（ミリ秒）。切断が終わるまでは、送信できる
+  public static closeDelayMs = 0;
   // open() の結果
   public static openResult = true;
 
@@ -44,6 +46,7 @@ export default class FakeSerialComm {
     FakeSerialComm.responder = null;
     FakeSerialComm.failSend = null;
     FakeSerialComm.replyDelayMs = 0;
+    FakeSerialComm.closeDelayMs = 0;
     FakeSerialComm.openResult = true;
   }
 
@@ -67,13 +70,16 @@ export default class FakeSerialComm {
     return this.opened;
   }
 
-  public close(): Promise<boolean> {
+  public async close(): Promise<boolean> {
     if (!this.opened) {
-      return Promise.resolve(false);
+      return false;
+    }
+    if (FakeSerialComm.closeDelayMs) {
+      await new Promise((resolve) => setTimeout(resolve, FakeSerialComm.closeDelayMs));
     }
     this.opened = false;
     this.closeCallback?.();
-    return Promise.resolve(true);
+    return true;
   }
 
   /**

@@ -44,7 +44,7 @@ describe("TransceiverModeCoordinator.stopAutoMode", () => {
     const state = createState();
     const coordinator = createCoordinator(false, state);
     const autoOffSpy = vi.spyOn(ApiTransceiver, "transceiverAutoOff").mockResolvedValue();
-    const stopUpdateSpy = vi.spyOn(coordinator, "stopUpdateFreq").mockResolvedValue(true);
+    const stopUpdateSpy = vi.spyOn(coordinator, "stopUpdateFreq").mockReturnValue(true);
 
     await coordinator.stopAutoMode();
 
@@ -61,7 +61,7 @@ describe("TransceiverModeCoordinator.stopAutoMode", () => {
 
     const coordinator = createCoordinator(true, state);
     const autoOffSpy = vi.spyOn(ApiTransceiver, "transceiverAutoOff").mockResolvedValue();
-    const stopUpdateSpy = vi.spyOn(coordinator, "stopUpdateFreq").mockResolvedValue(true);
+    const stopUpdateSpy = vi.spyOn(coordinator, "stopUpdateFreq").mockReturnValue(true);
 
     await coordinator.stopAutoMode();
 

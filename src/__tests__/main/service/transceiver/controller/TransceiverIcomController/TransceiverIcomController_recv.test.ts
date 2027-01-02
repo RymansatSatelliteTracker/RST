@@ -1,4 +1,3 @@
-import Constant from "@/common/Constant.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   createIcomContext,
@@ -90,14 +89,14 @@ describe("TransceiverIcomController 受信処理（onRecv / dispatchRecvData）"
   it("設定コマンドに対するNG応答（FA）も応答として受け付け、処理を継続すること", async () => {
     ctx = createIcomContext();
     await startAndClear(ctx);
-    // サテライトモードの設定にNGを返す
-    ctx.sim.override = (body) => (body[0] === 0x16 && body[1] === 0x5a ? [ctx.sim.ng()] : undefined);
+    // 運用モードの設定にNGを返す
+    ctx.sim.override = (body) => (body[0] === 0x06 ? [ctx.sim.ng()] : undefined);
 
-    const res = await ctx.controller.setSatelliteMode(Constant.Transceiver.SatelliteMode.SATELLITE);
+    // 応答待ちはタイムアウトせず（タイマーを進めずに完了し）、後続のデータモードの設定が行われる
+    await ctx.controller.initAutoOn(0, 435100000, "FM", "FM", null);
 
-    // 応答待ちはタイムアウトせず、後続の取得処理が行われる
-    expect(res).toBe(true);
-    expect(ctx.sentBodies()[0]).toBe("165a01");
-    expect(ctx.sentBodies().length).toBeGreaterThan(1);
+    const bodies = ctx.sentBodies();
+    expect(bodies).toContain("0605");
+    expect(bodies.slice(bodies.indexOf("0605") + 1)).toContain("1a060000");
   });
 });

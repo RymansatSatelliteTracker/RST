@@ -198,20 +198,19 @@ async function autoBtnClick() {
   }
   loadingAutoBtn.value = true;
 
-  // 現在のAuto状態を反転させて、Autoモードの開始/終了を要求する
-  const auto = !autoStore.tranceiverAuto;
-  if (auto) {
-    // Autoモード開始
-    const result = await startAutoMode();
-    // 開始の結果をストアに反映（開始できなかった場合はfalseが返ってくる）
-    autoStore.tranceiverAuto = result;
-  } else {
-    // Autoモード終了（Beacon中の場合はBeaconもOFFにする）
-    await stopAutoMode();
-    autoStore.tranceiverAuto = false;
+  try {
+    // 現在のAuto状態を反転させて、Autoモードの開始/終了を要求する
+    const auto = !autoStore.tranceiverAuto;
+    if (auto) {
+      // Autoモード開始（開始できた場合は、ストアがOnになる）
+      await startAutoMode();
+    } else {
+      // Autoモード終了（Beacon中の場合はBeaconもOFFにする。終了すると、ストアがOffになる）
+      await stopAutoMode();
+    }
+  } finally {
+    loadingAutoBtn.value = false;
   }
-
-  loadingAutoBtn.value = false;
 }
 
 /**

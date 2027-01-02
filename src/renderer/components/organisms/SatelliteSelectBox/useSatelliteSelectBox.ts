@@ -1,3 +1,4 @@
+import Constant from "@/common/Constant.js";
 import type { ActiveSatelliteGroupModel } from "@/common/model/ActiveSatModel.js";
 import ApiActiveSat from "@/renderer/api/ApiActiveSat.js";
 import ApiAppConfig from "@/renderer/api/ApiAppConfig.js";
@@ -5,6 +6,7 @@ import ActiveSatHelper from "@/renderer/common/util/ActiveSatHelper.js";
 import ActiveSatServiceHub from "@/renderer/service/ActiveSatServiceHub.js";
 import { useStoreAutoState } from "@/renderer/store/useStoreAutoState.js";
 import type { SelectOption } from "@/renderer/types/vue-types.js";
+import emitter from "@/renderer/util/EventBus.js";
 import type { Ref } from "vue";
 import { onMounted, ref } from "vue";
 
@@ -151,6 +153,8 @@ export default function useSatelliteSelectBox(items: Ref<SelectOption[]>) {
     //       衛星の変更タイミングによってはRSTと無線機の周波数の同期（特にバンド設定）が崩れるため、AutoをOffにする
     const autoStore = useStoreAutoState();
     autoStore.tranceiverAuto = false;
+    // memo: Autoの開始処理中はまだOffのため、上記の変更では検出されない。開始を取り消すために、別に通知する
+    emitter.emit(Constant.GlobalEvent.ACTIVE_SAT_SELECTED);
 
     // アクティブ衛星の更新を通知
     await ApiActiveSat.refreshAppConfig();

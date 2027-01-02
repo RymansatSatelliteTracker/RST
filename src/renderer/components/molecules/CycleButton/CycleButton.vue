@@ -11,7 +11,6 @@ import { ref, watch } from "vue";
 
 const mode = defineModel<string>("mode", { required: true, default: "" });
 const modeRange = defineModel<string[]>("modeRange", { default: () => ["", ""], required: true });
-const emit = defineEmits(["update:mode"]);
 
 const mainText = ref<string>("");
 const subText = ref<string>("");
@@ -45,9 +44,8 @@ watch(
         subText.value = modeRange.value[1];
         btnClass.value = "btn_off";
         subTextClass.value = "grayed_out_off";
-        return;
+        break;
     }
-    emit("update:mode", mode.value);
   },
   { immediate: true }
 );
@@ -55,7 +53,7 @@ watch(
  * ボタンクリック
  */
 function btnClick(btnmode: string) {
-  // 次のモードを取得する
+  // 次のモードに変更する（親へは、defineModelのupdate:modeで、Offの場合も含めて1回ずつ通知される）
   mode.value = getNextMode(btnmode);
 }
 </script>

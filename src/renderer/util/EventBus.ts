@@ -11,6 +11,7 @@ export type GlobalEventType = {
   NOTICE_CONFIRM: ConfirmDialogPayload;
   // 無線機との切断の前に完了を待つ処理を、受信側で追加する
   TRANSCEIVER_SETTING_OPENED: Promise<void>[];
+  ACTIVE_SAT_SELECTED: void;
 };
 // 確認ダイアログペイロード用の型
 type ConfirmDialogPayload = {

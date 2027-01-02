@@ -1,3 +1,4 @@
+import Constant from "@/common/Constant.js";
 import { ActiveSatelliteGroupModel, ActiveSatelliteModel } from "@/common/model/ActiveSatModel.js";
 import type { AppConfigModel } from "@/common/model/AppConfigModel.js";
 import type { OmmItem } from "@/common/model/OmmModel.js";
@@ -6,10 +7,12 @@ import ApiAppConfig from "@/renderer/api/ApiAppConfig.js";
 import ActiveSatHelper from "@/renderer/common/util/ActiveSatHelper.js";
 import useSatelliteSelectBox from "@/renderer/components/organisms/SatelliteSelectBox/useSatelliteSelectBox.js";
 import ActiveSatServiceHub from "@/renderer/service/ActiveSatServiceHub.js";
+import { useStoreAutoState } from "@/renderer/store/useStoreAutoState.js";
 import type { SelectOption } from "@/renderer/types/vue-types.js";
+import emitter from "@/renderer/util/EventBus.js";
 import { createPinia } from "pinia";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createApp, ref, type App, type Ref } from "vue";
+import { createApp, ref, type App } from "vue";
 
 const GROUP_ID = 1;
 
@@ -41,18 +44,18 @@ let app: App | null = null;
 /**
  * フックをマウントする
  */
-function mountHook(): { items: Ref<SelectOption[]>; selectedSatId: Ref<number | undefined> } {
+function mountHook() {
   const items = ref<SelectOption[]>([]);
-  const holder: { selectedSatId?: Ref<number | undefined> } = {};
+  const holder: { hook?: ReturnType<typeof useSatelliteSelectBox> } = {};
   app = createApp({
     setup() {
-      holder.selectedSatId = useSatelliteSelectBox(items).selectedSatId;
+      holder.hook = useSatelliteSelectBox(items);
       return () => null;
     },
   });
   app.use(createPinia());
   app.mount(document.createElement("div"));
-  return { items, selectedSatId: holder.selectedSatId! };
+  return { items, ...holder.hook! };
 }
 
 /**
@@ -97,5 +100,25 @@ describe("useSatelliteSelectBox 起動時の選択復元", () => {
 
     expect(storeSpy).toHaveBeenCalledTimes(1);
     expect(appConfig.mainDisplay.activeSatelliteId).toBe(10);
+  });
+
+  it("衛星を更新する場合は、AutoをOffにして選択を通知した後に、ActiveSatServiceHubを更新すること", async () => {
+    const { refreshSpy } = mockEnvironment(20, [10, 20, 30]);
+    const { items, updateAppConfig } = mountHook();
+    await vi.waitFor(() => expect(items.value).toHaveLength(3));
+    const autoStore = useStoreAutoState();
+    autoStore.tranceiverAuto = true;
+
+    const logs: string[] = [];
+    const onSelected = () => logs.push(`選択の通知 Auto=${autoStore.tranceiverAuto}`);
+    refreshSpy.mockImplementation(() => {
+      logs.push("更新");
+      return Promise.resolve();
+    });
+    emitter.on(Constant.GlobalEvent.ACTIVE_SAT_SELECTED, onSelected);
+    await updateAppConfig("30");
+    emitter.off(Constant.GlobalEvent.ACTIVE_SAT_SELECTED, onSelected);
+
+    expect(logs).toEqual(["選択の通知 Auto=false", "更新"]);
   });
 });

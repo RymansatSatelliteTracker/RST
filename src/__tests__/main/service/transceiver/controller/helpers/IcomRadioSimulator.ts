@@ -42,6 +42,8 @@ export default class IcomRadioSimulator {
   // メインバンドのVFOごとのトーン（"0"：Off、その他：トーン周波数のデータ部）
   public toneA = "0";
   public toneB = "0";
+  // サブバンドのトーン
+  public toneSub = "0";
   public isMain = true;
   public isSatelliteMode = false;
   public isToneOn = false;
@@ -73,6 +75,8 @@ export default class IcomRadioSimulator {
       this.toneA = value;
     } else if (this.isMain) {
       this.toneB = value;
+    } else {
+      this.toneSub = value;
     }
   }
 

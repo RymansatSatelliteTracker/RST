@@ -27,8 +27,12 @@ export interface FreqCoordinatorState {
   rxBaseFreq: Ref<number>;
 }
 
+/** 常に有効とみなす場合の判定関数 */
+const ALWAYS_ACTIVE = () => true;
+
 /**
  * 周波数の初期化・送信・ドップラー補正更新を扱うクラス
+ * 周波数を更新するメソッドの isActive は、計算を待つ間に追尾が停止された場合に、結果を破棄するための判定関数
  */
 export default class TransceiverFreqCoordinator {
   private dopplerCalc: TransceiverDopplerCalc;
@@ -82,13 +86,16 @@ export default class TransceiverFreqCoordinator {
   /**
    * アップリンク周波数をドップラーシフト補正して更新する
    */
-  public async updateTxFreqByInvertingHeterodyne(intervalMs: number): Promise<void> {
+  public async updateTxFreqByInvertingHeterodyne(
+    intervalMs: number,
+    isActive: () => boolean = ALWAYS_ACTIVE
+  ): Promise<void> {
     const newTxFreq = await this.dopplerCalc.calcNewTxFreqWithDoppler(
       this.currentDate.value,
       this.state.txBaseFreq.value,
       intervalMs
     );
-    if (newTxFreq !== null) {
+    if (newTxFreq !== null && isActive()) {
       this.state.txFrequency.value = newTxFreq;
     }
   }
@@ -100,10 +107,11 @@ export default class TransceiverFreqCoordinator {
    */
   public async updateRxFreqWithDopplerShift(
     intervalMs: number,
-    rxBaseFreq: number = this.state.rxBaseFreq.value
+    rxBaseFreq: number = this.state.rxBaseFreq.value,
+    isActive: () => boolean = ALWAYS_ACTIVE
   ): Promise<void> {
     const newRxFreq = await this.dopplerCalc.calcNewRxFreqWithDoppler(this.currentDate.value, rxBaseFreq, intervalMs);
-    if (newRxFreq !== null) {
+    if (newRxFreq !== null && isActive()) {
       this.state.rxFrequency.value = newRxFreq;
     }
   }
@@ -119,7 +127,8 @@ export default class TransceiverFreqCoordinator {
     plainBaseFreqs: PlainBaseFreqs,
     rxAdjustFreq: number,
     txAdjustFreq: number,
-    intervalMs: number
+    intervalMs: number,
+    isActive: () => boolean = ALWAYS_ACTIVE
   ): Promise<void> {
     const newTxFreq = await this.dopplerCalc.calcTxFreqKeepingRxFixed(
       plainBaseFreqs.plainRxBaseFreq,
@@ -130,7 +139,7 @@ export default class TransceiverFreqCoordinator {
       this.currentDate.value,
       intervalMs
     );
-    if (newTxFreq !== null) {
+    if (newTxFreq !== null && isActive()) {
       this.state.txFrequency.value = newTxFreq;
     }
   }
@@ -146,7 +155,8 @@ export default class TransceiverFreqCoordinator {
     plainBaseFreqs: PlainBaseFreqs,
     rxAdjustFreq: number,
     txAdjustFreq: number,
-    intervalMs: number
+    intervalMs: number,
+    isActive: () => boolean = ALWAYS_ACTIVE
   ): Promise<void> {
     const newRxFreq = await this.dopplerCalc.calcRxFreqKeepingTxFixed(
       plainBaseFreqs.plainRxBaseFreq,
@@ -157,7 +167,7 @@ export default class TransceiverFreqCoordinator {
       this.currentDate.value,
       intervalMs
     );
-    if (newRxFreq !== null) {
+    if (newRxFreq !== null && isActive()) {
       this.state.rxFrequency.value = newRxFreq;
     }
   }

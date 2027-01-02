@@ -99,6 +99,15 @@ export default class TransceiverIcomController extends TransceiverSerialControll
   // 無線機からのデータ(トランシーブ)受信があった場合に、RSTからの送信を一時停止するためのタイマー
   private waitTimer = new TransceiverWaitTimer();
 
+  // 停止処理中か（停止処理中は、新しい処理を受け付けず、実行中の処理は区切りのよいところで終了する）
+  private isStopping = false;
+  // 実行中の停止処理
+  private stopPromise: Promise<void> | null = null;
+  // Auto On中か（停止時に、Auto Offの処理が必要かの判定用）
+  private isAutoOn = false;
+  // SPLITでAuto Onにしたときの、Txのトーン（Auto On中にSPLITへ戻した場合に、設定し直すため。トーンOffの場合はnull）
+  private splitAutoToneHz: number | null = null;
+
   public constructor(transceiverConfig: AppConfigTransceiver) {
     super(transceiverConfig);
     this.state.resetAll();
@@ -111,8 +120,28 @@ export default class TransceiverIcomController extends TransceiverSerialControll
    * デバイスの接続を開始する
    */
   public override async start(): Promise<ApiResponse<void>> {
+    // 停止処理中の場合は、完了を待つ
+    if (this.stopPromise) {
+      await this.stopPromise;
+    }
+    this.isStopping = false;
+
+    try {
+      // ロック取得（初期化の途中で、モードの切り替えなどが行われないようにするため。途中で停止された場合に、停止処理を待たせるため）
+      await this.lock.acquire(-1);
+      return await this.doStart();
+    } finally {
+      this.lock.release();
+    }
+  }
+
+  /**
+   * デバイスの接続を開始する（本体）
+   */
+  private async doStart(): Promise<ApiResponse<void>> {
     this.recvCallbackType = null;
     this.recvCallback = null;
+    this.isAutoOn = false;
 
     // シリアルオープン
     await this.openSerial();
@@ -123,6 +152,11 @@ export default class TransceiverIcomController extends TransceiverSerialControll
 
     // 無線機の初期化
     await this.initTranceiver();
+
+    // 初期化の途中で停止された場合は、定期処理を開始しない（切断は、停止処理で行われる）
+    if (this.isStopping) {
+      return new ApiResponse(true);
+    }
 
     // 一定間隔で無線機の周波数設定／取得コマンドを送信する
     // メインバンドの処理を設定値（autoTrackingIntervalSec）秒ごとに行う。
@@ -156,6 +190,9 @@ export default class TransceiverIcomController extends TransceiverSerialControll
         try {
           // ロック取得
           await this.lock.acquire(comId);
+          if (this.isStopping) {
+            return;
+          }
 
           // SPLITモードの場合は、メインバンドのVFO A/Bのみを使用する
           if (this.state.isSplitMode) {
@@ -188,24 +225,69 @@ export default class TransceiverIcomController extends TransceiverSerialControll
 
   /**
    * デバイスの切断などを行う
+   * 停止が重ねて呼ばれた場合は、実行中の停止処理の完了を待つ。
    */
   public override async stop(): Promise<void> {
+    if (!this.stopPromise) {
+      this.stopPromise = this.doStop().finally(() => {
+        this.stopPromise = null;
+      });
+    }
+    await this.stopPromise;
+  }
+
+  /**
+   * デバイスの切断などを行う（本体）
+   * 実行中の処理の完了を待ち、無線機の後始末をしてから切断する。切断が終わるまで、他の処理は書き込まない。
+   */
+  private async doStop(): Promise<void> {
     AppMainLogger.info(`無線機の接続を停止します。`);
+    this.isStopping = true;
 
     // 定期コマンド送信を停止
     this.cancelTimer();
 
-    // 無線機をSPLITのまま残さない
-    // memo: 応答の受信にコールバックの設定が必要なため、コールバックの解除より先に行う
-    await this.sendSplitOffOnStop();
+    try {
+      // ロック取得（実行中の処理の完了を待つ。待機の上限を超えた場合は、完了を待たずに切断する）
+      await this.lock.acquire(-1);
 
-    this.unsetCallback();
-    await super.stop();
+      // memo: 応答の受信にコールバックの設定が必要なため、コールバックの解除より先に行う
+      if (this.isReady()) {
+        try {
+          await this.cleanupOnStop();
+        } catch (e) {
+          // 後始末に失敗しても、切断は必ず行う
+          AppMainLogger.warn(`無線機の後始末に失敗しました。 ${String(e)}`);
+        }
+      }
 
-    // 周波数データ(トランシーブ)受信時のタイマーを停止
-    this.waitTimer.release();
+      this.unsetCallback();
+      await super.stop();
 
-    this.state.endRxReadPending();
+      // 周波数データ(トランシーブ)受信時のタイマーを停止
+      this.waitTimer.release();
+
+      this.state.endRxReadPending();
+    } finally {
+      this.lock.release();
+    }
+  }
+
+  /**
+   * 停止時の、無線機の後始末を行う（トーンOff→モードOffの順。トーンは、モードごとに使用するバンド、VFOに設定されているため）
+   * memo: 送信中などでOffにできなかったSPLITは、次の接続時の初期化でOffにする
+   */
+  private async cleanupOnStop(): Promise<void> {
+    if (this.isAutoOn) {
+      await this.autoOffExec();
+    }
+
+    if (this.state.isSplitMode || this.state.isSplitOffPending) {
+      await this.sendSplitOff(true);
+    } else if (this.state.isSatelliteMode) {
+      await this.sendAndWaitOk(this.cmdMaker.makeSetSatelliteMode(false));
+    }
+    this.state.satelliteMode = Constant.Transceiver.SatelliteMode.UNSET;
   }
 
   /**
@@ -232,8 +314,14 @@ export default class TransceiverIcomController extends TransceiverSerialControll
     try {
       // ロック取得
       await this.lock.acquire(-1);
+      if (this.isStopping) {
+        AppMainLogger.debug(`無線機の接続を停止中のため、Auto On処理を行いません。`);
+        return;
+      }
 
       // AutoOn時の初期処理を実行する
+      this.isAutoOn = true;
+      this.splitAutoToneHz = null;
       await this.initAutoOnExec(txFreqHz, rxFreqHz, txModeText, rxModeText, toneHz);
     } finally {
       this.lock.release();
@@ -340,6 +428,11 @@ export default class TransceiverIcomController extends TransceiverSerialControll
     try {
       // ロック取得
       await this.lock.acquire(-1);
+      // memo: 停止の前に受け付けたAutoOffは、停止中でも最後まで行う（中断すると、トーンがOnのまま残るため）
+      if (!this.isReady()) {
+        AppMainLogger.debug(`無線機と接続していないため、Auto Off処理を行いません。`);
+        return;
+      }
 
       // AutoOff処理を実行する
       await this.autoOffExec();
@@ -353,6 +446,7 @@ export default class TransceiverIcomController extends TransceiverSerialControll
    */
   private async autoOffExec(): Promise<void> {
     AppMainLogger.debug(`無線機Auto Off処理を開始します。`);
+    this.isAutoOn = false;
 
     // SPLITモードの場合は、トーンを設定したVFO BのトーンをOffにする
     if (this.state.isSplitMode) {
@@ -393,6 +487,9 @@ export default class TransceiverIcomController extends TransceiverSerialControll
 
     // トランシーブOn
     await this.sendAndSyncRecv(this.cmdMaker.makeSetTranceive(0x01), "SWITCH");
+    if (this.isStopping) {
+      return;
+    }
 
     // SPLIT Off（前回の異常終了などで、無線機がSPLITのままになっている場合のため）
     if (this.splitSpec) {
@@ -415,8 +512,13 @@ export default class TransceiverIcomController extends TransceiverSerialControll
       }
     }
 
+    if (this.isStopping) {
+      return;
+    }
+
     // サテライトモードOff
-    await this.setSatelliteMode(Constant.Transceiver.SatelliteMode.UNSET);
+    // memo: 接続処理でロックを取得しているため、実行部を直接呼ぶ
+    await this.setSatelliteModeExec(Constant.Transceiver.SatelliteMode.UNSET);
 
     // 現状の周波数、モードを取得し、画面に反映させる
     await this.getFreqFromIcom();
@@ -829,6 +931,10 @@ export default class TransceiverIcomController extends TransceiverSerialControll
     try {
       // ロック取得（複数のコマンドを続けて送信するため、定期処理と重ならないようにする）
       await this.lock.acquire(-1);
+      if (this.isStopping || !this.isReady()) {
+        AppMainLogger.debug(`無線機の接続を停止中のため、サテライトモードを設定しません。`);
+        return false;
+      }
       return await this.setSatelliteModeExec(satelliteMode);
     } finally {
       this.lock.release();
@@ -868,15 +974,25 @@ export default class TransceiverIcomController extends TransceiverSerialControll
     this.state.endRxReadPending();
 
     // データ送信
-    const cmdData = this.cmdMaker.makeSetSatelliteMode(this.state.isSatelliteMode);
-    await this.sendAndSyncRecv(cmdData, "SET_MODE");
-    AppMainLogger.debug(`サテライトモード（RST→無線機） ${this.state.isSatelliteMode}`);
+    const isSatellite = this.state.isSatelliteMode;
+    const isDone = await this.sendAndWaitOk(this.cmdMaker.makeSetSatelliteMode(isSatellite));
+    if (isDone) {
+      AppMainLogger.debug(`サテライトモード（RST→無線機） ${isSatellite}`);
+    } else {
+      AppMainLogger.warn(`サテライトモードを無線機に設定できませんでした。 ${isSatellite}`);
+      this.state.satelliteMode = Constant.Transceiver.SatelliteMode.UNSET;
+      // 無線機がSATELLITEのままの可能性があるため、SPLITのOffとあわせて、定期処理でOffにする
+      if (this.splitSpec) {
+        this.state.isSplitOffPending = true;
+        return !isSatellite;
+      }
+    }
 
     // サテライトモードの周波数、モードを取得する
     await this.getFreqFromIcom();
     await this.getModeFromIcom();
 
-    return true;
+    return isDone || !isSatellite;
   }
 
   /**
@@ -1766,8 +1882,13 @@ export default class TransceiverIcomController extends TransceiverSerialControll
     this.state.isVfoASelected = false;
     this.state.isSplitOn = false;
     this.state.isSplitOffPending = false;
-    // SPLITに戻る場合は、保留しているトーンのOffを、定期処理で行う
-    this.state.pendingTone = this.state.isToneOffPending ? { toneHz: null } : null;
+    if (this.isAutoOn && this.splitAutoToneHz !== null) {
+      // Auto On中にSPLITに戻る場合は、SPLITを終了したときにOffにしたトーンを、定期処理で設定し直す
+      this.state.pendingTone = { toneHz: this.splitAutoToneHz };
+    } else {
+      // SPLITに戻る場合は、保留しているトーンのOffを、定期処理で行う
+      this.state.pendingTone = this.state.isToneOffPending ? { toneHz: null } : null;
+    }
     this.state.endToneOffPending();
     // 必ずメインバンドへの切り替えを送信する
     this.state.isMain = false;
@@ -1836,8 +1957,8 @@ export default class TransceiverIcomController extends TransceiverSerialControll
    * @returns SPLITをOffにできた場合はtrue
    */
   private async sendSplitOff(isStopping = false): Promise<boolean> {
-    // 送信中などで行えなかったトーンのOffは、SPLITをOffにするときに行う
-    if (this.state.pendingTone?.toneHz === null) {
+    // VFO Bに残っているトーン（Auto On中にSPLITを終了する場合、送信中などでOffにできなかった場合）は、SPLITをOffにするときにOffにする
+    if (this.state.pendingTone?.toneHz === null || this.state.isSplitToneOn) {
       this.state.isToneOffPending = true;
     }
     this.state.pendingTone = null;
@@ -1922,25 +2043,6 @@ export default class TransceiverIcomController extends TransceiverSerialControll
     // 保留中はTx側（VFO B）の値を読み取っている可能性があるため、読み取り直す
     this.state.isRecvRxFreqUpdate = true;
     return true;
-  }
-
-  /**
-   * 接続の停止時に、無線機がSPLITの場合はOffにする
-   */
-  private async sendSplitOffOnStop(): Promise<void> {
-    if ((!this.state.isSplitMode && !this.state.isSplitOffPending) || !this.isReady()) {
-      return;
-    }
-
-    try {
-      // ロック取得（実行中の処理の完了を待つ）
-      await this.lock.acquire(-1);
-      // memo: 送信中などでOffにできなかった場合は、次の接続時の初期化でOffにする
-      await this.sendSplitOff(true);
-      this.state.satelliteMode = Constant.Transceiver.SatelliteMode.UNSET;
-    } finally {
-      this.lock.release();
-    }
   }
 
   /**
@@ -2103,9 +2205,16 @@ export default class TransceiverIcomController extends TransceiverSerialControll
     }
 
     AppMainLogger.debug(`TONE設定（RST→無線機） ${tone.toneHz ?? "Off"}`);
+    if (toneFreqCmd !== null) {
+      // memo: 途中で失敗した場合も、トーンがOnになっている可能性があるため、送信の前に設定する
+      this.state.isSplitToneOn = true;
+    }
     const isDone =
       (await this.sendAndWaitOk(this.cmdMaker.makeSetToneCmd(toneFreqCmd !== null))) &&
       (toneFreqCmd === null || (await this.sendAndWaitOk(toneFreqCmd)));
+    if (isDone && toneFreqCmd === null) {
+      this.state.isSplitToneOn = false;
+    }
     // 送信中に新しい要求が届いた場合は、残しておく
     if (isDone && this.state.pendingTone === tone) {
       this.state.pendingTone = null;
@@ -2162,7 +2271,8 @@ export default class TransceiverIcomController extends TransceiverSerialControll
     // トーンは、FM、FM-Dでのみ設定できる
     const isToneMode =
       txModeText === Constant.Transceiver.OpeMode.FM || txModeText === Constant.Transceiver.OpeMode.FM_D;
-    this.state.pendingTone = { toneHz: isToneMode && toneHz ? toneHz : null };
+    this.splitAutoToneHz = isToneMode && toneHz ? toneHz : null;
+    this.state.pendingTone = { toneHz: this.splitAutoToneHz };
 
     this.comId += 1;
     await this.sendAndRecvForSplit(this.comId);

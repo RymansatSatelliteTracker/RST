@@ -56,6 +56,8 @@ export default class TransceiverIcomState {
   public isSplitOffPending = false;
   // AutoOffなどで、SPLITで使用したVFO BのトーンをOffにする必要があるが、できていないか（SPLITをOffにするときに、あわせてOffにする）
   public isToneOffPending = false;
+  // SPLITで使用したVFO Bに、トーンを設定しているか
+  public isSplitToneOn = false;
   // 保留しているトーンのOffに失敗した回数
   private toneOffFailCount = 0;
   // （SPLIT）無線機にまだ設定していないトーン（toneHz=nullはトーンOff）。ない場合はnull
@@ -345,6 +347,7 @@ export default class TransceiverIcomState {
    */
   public endToneOffPending() {
     this.isToneOffPending = false;
+    this.isSplitToneOn = false;
     this.toneOffFailCount = 0;
   }
 

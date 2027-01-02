@@ -56,6 +56,8 @@ export default class TransceiverYaesuController extends TransceiverSerialControl
   private isStopping = false;
   // 実行中の停止処理（停止が重ねて呼ばれた場合に、1回にまとめる）
   private stopPromise: Promise<void> | null = null;
+  // Auto On中か（停止時に、Auto Offの処理が必要かの判定用）
+  private isAutoOn = false;
 
   /**
    * @param transceiverConfig 無線機設定
@@ -101,6 +103,7 @@ export default class TransceiverYaesuController extends TransceiverSerialControl
     this.io.reset();
     this.waitTimer.release();
     this.cycleCount = 0;
+    this.isAutoOn = false;
 
     // シリアルオープン
     await this.openSerial(this.stopBits);
@@ -165,15 +168,35 @@ export default class TransceiverYaesuController extends TransceiverSerialControl
       // ロック取得（実行中の処理の完了を待つ。待機の上限を超えた場合は、完了を待たずに切断する）
       await this.lock.acquire(-1);
 
-      // 無線機の終了処理（VFOの復帰、自動通知の無効化など）
+      // 無線機の後始末（トーン、モードのOff）と、終了処理（VFOの復帰、自動通知の無効化など）
       if (this.isReady()) {
-        await this.protocol.term(this.io);
+        try {
+          await this.cleanupOnStop();
+          await this.protocol.term(this.io);
+        } catch (e) {
+          // 後始末に失敗しても、切断は必ず行う
+          AppMainLogger.warn(`無線機の後始末に失敗しました。 ${String(e)}`);
+        }
       }
 
       this.waitTimer.release();
       await super.stop();
     } finally {
       this.lock.release();
+    }
+  }
+
+  /**
+   * 停止時の、無線機の後始末を行う（トーンOff→モードOffの順）
+   */
+  private async cleanupOnStop(): Promise<void> {
+    if (this.isAutoOn) {
+      await this.autoOffExec();
+    }
+
+    if (this.state.isTxRxSeparated) {
+      await this.protocol.setSplit(this.io, false);
+      this.state.satelliteMode = Constant.Transceiver.SatelliteMode.UNSET;
     }
   }
 
@@ -223,6 +246,7 @@ export default class TransceiverYaesuController extends TransceiverSerialControl
       AppMainLogger.debug(
         `無線機Auto On処理を開始します。 Rx：${rxFreqHz}/${rxModeText} Tx：${txFreqHz}/${txModeText}`
       );
+      this.isAutoOn = true;
 
       // Rxの周波数、運用モードを設定する
       if (rxFreqHz) {
@@ -272,14 +296,22 @@ export default class TransceiverYaesuController extends TransceiverSerialControl
         return;
       }
 
-      AppMainLogger.debug(`無線機Auto Off処理を開始します。`);
-      // トーンOff
-      const { canWrite } = await this.checkVfo();
-      await this.setTone(null, canWrite);
-      AppMainLogger.debug(`無線機AutoをOffにしました。`);
+      await this.autoOffExec();
     } finally {
       this.lock.release();
     }
+  }
+
+  /**
+   * AutoOff（実行部）
+   */
+  private async autoOffExec(): Promise<void> {
+    AppMainLogger.debug(`無線機Auto Off処理を開始します。`);
+    this.isAutoOn = false;
+    // トーンOff
+    const { canWrite } = await this.checkVfo();
+    await this.setTone(null, canWrite);
+    AppMainLogger.debug(`無線機AutoをOffにしました。`);
   }
 
   /**
@@ -339,17 +371,18 @@ export default class TransceiverYaesuController extends TransceiverSerialControl
       return false;
     }
 
-    // 同じ値が既に設定されている場合はスキップ
-    if (this.state.satelliteMode === satelliteMode) {
-      return true;
-    }
-
     try {
       // ロック取得
       await this.lock.acquire(-1);
       if (this.isStopping) {
         AppMainLogger.debug(`無線機の接続を停止中のため、サテライトモードを設定しません。`);
         return false;
+      }
+
+      // 同じ値が既に設定されている場合はスキップ
+      // memo: 待っている間に、先に要求された切り替えで変わる場合があるため、ロックの取得後に判定する
+      if (this.state.satelliteMode === satelliteMode) {
+        return true;
       }
 
       // サテライトモードの設定を保持する

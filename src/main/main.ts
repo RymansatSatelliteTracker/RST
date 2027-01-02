@@ -216,9 +216,8 @@ async function onAppClose() {
   // 無線機周波数を保存
   fireIpcEvent("onSaveTransceiverFrequency");
 
-  // 無線機のサテライトモード、SPLITをOFFにする
-  await TransceiverService.getInstance().setSatelliteMode(Constant.Transceiver.SatelliteMode.UNSET);
   // 無線機のシリアルポートをクローズ
+  // memo: 無線機のトーン、サテライトモード、SPLITのOffも、ここで行われる
   await TransceiverService.getInstance().stop();
 
   // ローテータのシリアルポートをクローズ

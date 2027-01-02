@@ -901,6 +901,27 @@ describe("TransceiverIcomController SPLIT：Auto On / Auto Off", () => {
     expect(ctx.sim.toneB).toBe(expectedTone);
   });
 
+  it("Auto On中にSPLITからOffにするとVFO BのトーンをOffにし、SPLITに戻すとトーンを設定し直すこと", async () => {
+    await startSplit();
+    await ctx.controller.initAutoOn(435200000, 435100000, "FM", "FM", 67);
+    expect(ctx.sim.toneB).toBe("000670");
+
+    await ctx.controller.setSatelliteMode(UNSET);
+    expect(ctx.sim.toneB).toBe("0");
+    expect(ctx.sim.isSplit).toBe(false);
+
+    await ctx.controller.setSatelliteMode(SPLIT);
+    await runOneCycle(ctx);
+    expect(ctx.sim.toneB).toBe("000670");
+
+    // Auto Offの後は、SPLITに戻しても設定しない
+    await ctx.controller.autoOff();
+    await ctx.controller.setSatelliteMode(UNSET);
+    await ctx.controller.setSatelliteMode(SPLIT);
+    await runOneCycle(ctx);
+    expect(ctx.sim.toneB).toBe("0");
+  });
+
   it("保留しているトーンのOffに失敗しても、停止する場合は、SPLITをOffにしてから切断すること", async () => {
     await startSplit();
     await ctx.controller.initAutoOn(435200000, 435100000, "FM", "FM", 67);
