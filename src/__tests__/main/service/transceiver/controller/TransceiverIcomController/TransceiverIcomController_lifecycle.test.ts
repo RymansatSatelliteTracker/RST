@@ -224,18 +224,23 @@ describe.each([
     }
   );
 
-  it("無線機の後始末で想定外のエラーが起きても、切断すること", async () => {
-    const ctx = create();
-    await connected(ctx, SPLIT, true);
-    vi.spyOn(ctx.controller as unknown as { autoOffExec: () => Promise<void> }, "autoOffExec").mockRejectedValue(
-      new Error("失敗")
-    );
+  it.each([SPLIT, SATELLITE])(
+    "「%s」の切断時に、トーンのOffでエラーが起きても、モードをOffにして切断すること",
+    async (mode) => {
+      const ctx = create();
+      await connected(ctx, mode, true);
+      vi.spyOn(ctx.controller as unknown as { autoOffExec: () => Promise<void> }, "autoOffExec").mockRejectedValue(
+        new Error("失敗")
+      );
 
-    await run(ctx.controller.stop());
+      await run(ctx.controller.stop());
 
-    await expectStopped(ctx);
-    vi.useRealTimers();
-  });
+      expect(ctx.sim.isSplit).toBe(false);
+      expect(ctx.sim.isSatelliteMode).toBe(false);
+      await expectStopped(ctx);
+      vi.useRealTimers();
+    }
+  );
 
   it.each([
     { name: "SPLIT", op: (ctx: Ctx) => setMode(ctx, SPLIT) },

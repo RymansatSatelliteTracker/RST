@@ -19,6 +19,7 @@ import TransceiverYaesuState, {
   type YaesuReqItem,
 } from "@/main/service/transceiver/controller/yaesu/TransceiverYaesuState.js";
 import AppMainLogger from "@/main/util/AppMainLogger.js";
+import CleanupUtil from "@/main/util/CleanupUtil.js";
 import I18nUtil4Main from "@/main/util/I18nUtil4Main.js";
 
 // 起動時に、無線機から一度も受信がない場合にタイムアウトとする時間（秒）
@@ -168,15 +169,8 @@ export default class TransceiverYaesuController extends TransceiverSerialControl
       // ロック取得（実行中の処理の完了を待つ。待機の上限を超えた場合は、完了を待たずに切断する）
       await this.lock.acquire(-1);
 
-      // 無線機の後始末（トーン、モードのOff）と、終了処理（VFOの復帰、自動通知の無効化など）
       if (this.isReady()) {
-        try {
-          await this.cleanupOnStop();
-          await this.protocol.term(this.io);
-        } catch (e) {
-          // 後始末に失敗しても、切断は必ず行う
-          AppMainLogger.warn(`無線機の後始末に失敗しました。 ${String(e)}`);
-        }
+        await this.cleanupOnStop();
       }
 
       this.waitTimer.release();
@@ -187,17 +181,31 @@ export default class TransceiverYaesuController extends TransceiverSerialControl
   }
 
   /**
-   * 停止時の、無線機の後始末を行う（トーンOff→モードOffの順）
+   * 停止時の、無線機の後始末を行う（トーンOff→モードOff→プロトコルの終了処理の順）
+   * いずれかでエラーが起きた場合も、残りの処理と切断は必ず行う。
    */
   private async cleanupOnStop(): Promise<void> {
-    if (this.isAutoOn) {
-      await this.autoOffExec();
-    }
-
-    if (this.state.isTxRxSeparated) {
-      await this.protocol.setSplit(this.io, false);
-      this.state.satelliteMode = Constant.Transceiver.SatelliteMode.UNSET;
-    }
+    await CleanupUtil.runSteps([
+      {
+        name: "トーンのOff",
+        run: async () => {
+          if (this.isAutoOn) {
+            await this.autoOffExec();
+          }
+        },
+      },
+      {
+        name: "SPLITのOff",
+        run: async () => {
+          if (this.state.isTxRxSeparated) {
+            await this.protocol.setSplit(this.io, false);
+          }
+        },
+      },
+      // VFOの復帰、自動通知の無効化など
+      { name: "終了処理", run: () => this.protocol.term(this.io) },
+    ]);
+    this.state.satelliteMode = Constant.Transceiver.SatelliteMode.UNSET;
   }
 
   /**

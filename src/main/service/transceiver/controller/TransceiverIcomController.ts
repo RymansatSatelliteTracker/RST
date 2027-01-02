@@ -17,6 +17,7 @@ import TransceiverLock from "@/main/service/transceiver/controller/TransceiverLo
 import TransceiverSerialControllerBase from "@/main/service/transceiver/controller/TransceiverSerialControllerBase.js";
 import TransceiverWaitTimer from "@/main/service/transceiver/controller/TransceiverWaitTimer.js";
 import AppMainLogger from "@/main/util/AppMainLogger.js";
+import CleanupUtil from "@/main/util/CleanupUtil.js";
 
 // 受信タイムアウト（秒）（起動時）
 const RECV_TIEOUT_SEC_FOR_BOOT = 2;
@@ -253,12 +254,7 @@ export default class TransceiverIcomController extends TransceiverSerialControll
 
       // memo: 応答の受信にコールバックの設定が必要なため、コールバックの解除より先に行う
       if (this.isReady()) {
-        try {
-          await this.cleanupOnStop();
-        } catch (e) {
-          // 後始末に失敗しても、切断は必ず行う
-          AppMainLogger.warn(`無線機の後始末に失敗しました。 ${String(e)}`);
-        }
+        await this.cleanupOnStop();
       }
 
       this.unsetCallback();
@@ -275,18 +271,30 @@ export default class TransceiverIcomController extends TransceiverSerialControll
 
   /**
    * 停止時の、無線機の後始末を行う（トーンOff→モードOffの順。トーンは、モードごとに使用するバンド、VFOに設定されているため）
+   * いずれかでエラーが起きた場合も、残りの処理と切断は必ず行う。
    * memo: 送信中などでOffにできなかったSPLITは、次の接続時の初期化でOffにする
    */
   private async cleanupOnStop(): Promise<void> {
-    if (this.isAutoOn) {
-      await this.autoOffExec();
-    }
-
-    if (this.state.isSplitMode || this.state.isSplitOffPending) {
-      await this.sendSplitOff(true);
-    } else if (this.state.isSatelliteMode) {
-      await this.sendAndWaitOk(this.cmdMaker.makeSetSatelliteMode(false));
-    }
+    await CleanupUtil.runSteps([
+      {
+        name: "トーンのOff",
+        run: async () => {
+          if (this.isAutoOn) {
+            await this.autoOffExec();
+          }
+        },
+      },
+      {
+        name: "SPLIT、SATELLITEのOff",
+        run: async () => {
+          if (this.state.isSplitMode || this.state.isSplitOffPending) {
+            await this.sendSplitOff(true);
+          } else if (this.state.isSatelliteMode) {
+            await this.sendAndWaitOk(this.cmdMaker.makeSetSatelliteMode(false));
+          }
+        },
+      },
+    ]);
     this.state.satelliteMode = Constant.Transceiver.SatelliteMode.UNSET;
   }
 

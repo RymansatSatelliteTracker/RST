@@ -133,18 +133,29 @@ describe.each([
     }
   );
 
-  it("無線機の後始末で想定外のエラーが起きても、切断すること", async () => {
-    const ctx = createDelayed();
-    await connected(ctx, SPLIT, true);
-    vi.spyOn(ctx.controller as unknown as { autoOffExec: () => Promise<void> }, "autoOffExec").mockRejectedValue(
-      new Error("失敗")
-    );
+  it.each(["トーンのOff", "SPLITのOff"])(
+    "切断時に、%sでエラーが起きても、残りの後始末を行って切断すること",
+    async (failedStep) => {
+      const ctx = createDelayed();
+      await connected(ctx, SPLIT, true);
+      const isToneFailed = failedStep === "トーンのOff";
+      const protocol = ctx.controller["protocol"];
+      const termSpy = vi.spyOn(protocol, "term");
+      if (isToneFailed) {
+        vi.spyOn(protocol, "setTone").mockRejectedValue(new Error("失敗"));
+      } else {
+        vi.spyOn(protocol, "setSplit").mockRejectedValue(new Error("失敗"));
+      }
 
-    await ctx.run(ctx.controller.stop());
+      await ctx.run(ctx.controller.stop());
 
-    expect(ctx.controller.isReady()).toBe(false);
-    vi.useRealTimers();
-  });
+      expect(ctx.sim.isSplit).toBe(!isToneFailed);
+      expect(isToneOff(ctx)).toBe(!isToneFailed);
+      expect(termSpy).toHaveBeenCalledOnce();
+      expect(ctx.controller.isReady()).toBe(false);
+      vi.useRealTimers();
+    }
+  );
 
   it("定期処理中に、SATELLITE、SPLIT、Offの順に続けて切り替えた場合は、Offになること", async () => {
     const ctx = createDelayed();
