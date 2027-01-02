@@ -14,6 +14,7 @@ import type TransceiverModeSettingResolver from "@/renderer/components/organisms
 import type { ModeResolvedState } from "@/renderer/components/organisms/TransceiverCtrl/resolvers/TransceiverModeSettingResolver.js";
 import ActiveSatServiceHub from "@/renderer/service/ActiveSatServiceHub.js";
 import type { useStoreAutoState } from "@/renderer/store/useStoreAutoState.js";
+import AppRendererLogger from "@/renderer/util/AppRendererLogger.js";
 import emitter from "@/renderer/util/EventBus.js";
 import type { Ref } from "vue";
 
@@ -178,7 +179,7 @@ export default class TransceiverModeCoordinator {
    * Autoモードを開始する
    * 成功した場合は、autoStoreをOnにする
    * @param options Autoモード開始のオプション
-   * @returns {Promise<boolean>} 成功した場合はtrue（途中で取り消された場合はfalse）
+   * @returns {Promise<boolean>} 成功した場合はtrue（途中で取り消された場合、エラーが起きた場合はfalse）
    */
   public async startAutoMode(options: StartAutoModeOptions = {}): Promise<boolean> {
     // 周波数の更新を停止
@@ -215,6 +216,13 @@ export default class TransceiverModeCoordinator {
         void this.onStartUpdateFreqInterval(this._autoTrackingIntervalMsec);
       }
       return isStarted;
+    } catch (e) {
+      AppRendererLogger.error(`Autoの開始に失敗しました。${String(e)}`);
+      // 無線機にAutoの開始を連携した後の可能性がある場合は、停止処理を行う
+      if (this.isAutoStarted) {
+        await this.execStopAutoMode();
+      }
+      return false;
     } finally {
       // 開始に失敗した場合も含めて、受信処理スキップを必ず解除する
       this._isRecvProcSkip = false;
@@ -359,23 +367,44 @@ export default class TransceiverModeCoordinator {
     this.state.satelliteMode.value = newMode;
 
     // 無線機にサテライトモードを設定する
-    // MEMO: satelliteMode.valueの更新時にwatchで isSatelliteMode.value が更新されるが、非同期でAPI呼び出しが行われる。
-    //       サテライトモードの変更時に無線機のモード取得が行われるが、
-    //       AutoOn時の無線機へのモード設定と同期が取れず、AutoOn時のモード設定が反映されない場合がある為、
-    //       ここで明示的、同期的にサテライトモードを設定する。
-    const result = await ApiTransceiver.setSatelliteMode(newMode);
+    // MEMO: サテライトモードの変更時に無線機のモード取得が行われるため、完了を待ってから、AutoOn時のモード設定を行う
+    const result = await this.sendSatelliteMode(newMode);
 
     // SPLIT、SATELLITEを設定できなかった場合（非対応機種、送信中など）は、画面のモードをOffに戻して通知する
     if (!result && newMode !== Constant.Transceiver.SatelliteMode.UNSET) {
-      this.state.satelliteMode.value = Constant.Transceiver.SatelliteMode.UNSET;
-      const isSplit = newMode === Constant.Transceiver.SatelliteMode.SPLIT;
-      return this.emitNoticeAndFail(
-        Constant.GlobalEvent.NOTICE_ERR,
-        isSplit ? I18nMsgs.TRANSCEIVER_SPLIT_FAILED : I18nMsgs.TRANSCEIVER_SATELLITE_FAILED
-      );
+      await this.resetFailedSatelliteMode(newMode);
+      return false;
     }
 
     return result;
+  }
+
+  /**
+   * サテライトモードを無線機に設定する
+   * @returns 設定できなかった場合（エラーが起きた場合を含む）はfalse
+   */
+  public async sendSatelliteMode(newMode: SatelliteModeType): Promise<boolean> {
+    try {
+      return await ApiTransceiver.setSatelliteMode(newMode);
+    } catch (e) {
+      AppRendererLogger.error(`サテライトモードの設定に失敗しました。${String(e)}`);
+      return false;
+    }
+  }
+
+  /**
+   * SPLIT、SATELLITEを無線機に設定できなかった場合に、画面と無線機のモードをOffに戻して通知する
+   * @param failedMode 設定できなかったモード
+   */
+  public async resetFailedSatelliteMode(failedMode: SatelliteModeType): Promise<void> {
+    this.state.satelliteMode.value = Constant.Transceiver.SatelliteMode.UNSET;
+    const isSplit = failedMode === Constant.Transceiver.SatelliteMode.SPLIT;
+    this.emitNoticeAndFail(
+      Constant.GlobalEvent.NOTICE_ERR,
+      isSplit ? I18nMsgs.TRANSCEIVER_SPLIT_FAILED : I18nMsgs.TRANSCEIVER_SATELLITE_FAILED
+    );
+    // 無線機が前のモード（SATELLITEなど）のままの場合があるため、Offにする
+    await this.sendSatelliteMode(Constant.Transceiver.SatelliteMode.UNSET);
   }
 
   /**
@@ -428,7 +457,12 @@ export default class TransceiverModeCoordinator {
     this.stopUpdateFreq();
 
     // Auto終了をメイン側に連携する
-    await ApiTransceiver.transceiverAutoOff();
+    // MEMO: 失敗した場合も、画面の状態は必ず戻す（無線機のトーンは、切断時の後始末でもOffになる）
+    try {
+      await ApiTransceiver.transceiverAutoOff();
+    } catch (e) {
+      AppRendererLogger.error(`無線機のAuto Offに失敗しました。${String(e)}`);
+    }
 
     // Autoモード移行前の周波数を復元する
     this.restoreSavedFreq();

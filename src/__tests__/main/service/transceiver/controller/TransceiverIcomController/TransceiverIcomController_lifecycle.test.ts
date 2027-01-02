@@ -164,6 +164,66 @@ describe.each([
     }
   );
 
+  it.each(
+    [SATELLITE, UNSET].flatMap((from) =>
+      ["NG", "無応答"].flatMap((failType) => [true, false].map((isSplitOffOk) => ({ from, failType, isSplitOffOk })))
+    )
+  )(
+    "「$from」からSPLITにするときにSATELLITEの解除に失敗（$failType）しても、後から解除されること（SATELLITE中のSPLIT OffにOK=$isSplitOffOk）",
+    async ({ from, failType, isSplitOffOk }) => {
+      const ctx = create();
+      await connected(ctx, from);
+      // 無線機側の操作で、SATELLITEになっている場合を含む
+      ctx.sim.isSatelliteMode = true;
+      let isFail = true;
+      ctx.sim.override = (body) => {
+        const hex = Buffer.from(body).toString("hex");
+        if (hex === "165a00" && isFail) {
+          return failType === "NG" ? [ctx.sim.ng()] : [];
+        }
+        return hex === "0f00" && isSplitOffOk ? [ctx.sim.ok()] : undefined;
+      };
+
+      expect(await run(setMode(ctx, SPLIT))).toBe(false);
+      isFail = false;
+      await vi.advanceTimersByTimeAsync(3000);
+
+      expect(ctx.sim.isSatelliteMode).toBe(false);
+      await run(ctx.controller.stop());
+      vi.useRealTimers();
+    }
+  );
+
+  it.each([false, true].flatMap((isAuto) => [0, 100, 900, 5000].map((powerOnMs) => ({ isAuto, powerOnMs }))))(
+    "電源Offで接続（Auto On=$isAuto）し、$powerOnMs ms後にSPLITで送信中の状態で応答を始めても、Txに書き込まないこと",
+    async ({ isAuto, powerOnMs }) => {
+      const ctx = create();
+      ctx.sim.muted = true;
+      ctx.sim.isSplit = true;
+      ctx.sim.isTransmitting = true;
+      const txFreqHz = ctx.sim.mainVfoB.freqHz;
+      await run(ctx.controller.start());
+      if (isAuto) {
+        await run(ctx.controller.initAutoOn(435500000, 435100000, "FM", "FM", 67));
+      }
+      await vi.advanceTimersByTimeAsync(powerOnMs);
+      ctx.sim.muted = false;
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(ctx.sim.mainVfoB.freqHz).toBe(txFreqHz);
+
+      if (!isAuto) {
+        // 設定要求がない場合は、接続を維持し、受信に戻った後にSPLITを解除する
+        expect(ctx.controller.isReady()).toBe(true);
+        ctx.sim.isTransmitting = false;
+        await run(ctx.serial().emitRecv(ctx.sim.transceiveFreqFrame(435200000)));
+        await vi.advanceTimersByTimeAsync(8000);
+        expect(ctx.sim.isSplit).toBe(false);
+      }
+      await run(ctx.controller.stop());
+      vi.useRealTimers();
+    }
+  );
+
   it("無線機の後始末で想定外のエラーが起きても、切断すること", async () => {
     const ctx = create();
     await connected(ctx, SPLIT, true);

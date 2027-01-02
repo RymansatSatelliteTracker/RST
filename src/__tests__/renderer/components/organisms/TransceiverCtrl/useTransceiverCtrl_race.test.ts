@@ -53,6 +53,13 @@ describe("useTransceiverCtrl 実行中の処理への割り込み", () => {
   let onChangeSat: () => void | Promise<void>;
   // メイン側の状態と、メイン側へ送った周波数
   let radio: { mode: string; isAuto: boolean; autoOnMode: string | null };
+  // 次に呼ばれたときに1回だけ失敗させるAPI（rejected：falseを返す、error：無線機には反映されるが、例外になる）
+  let failure: { api: "mode" | "autoOn" | "autoOff"; type: "rejected" | "error" } | null;
+  let lastMainCall: Promise<unknown>;
+  // 周波数の更新の周期処理が行われた回数
+  let updateCount: number;
+  // メイン側の処理にかかる時間（ミリ秒）
+  let mainMs: number;
   const sentFreqs: unknown[] = [];
 
   const delayed = <T>(action: () => T) =>
@@ -60,8 +67,31 @@ describe("useTransceiverCtrl 実行中の処理への割り込み", () => {
       setTimeout(() => resolve(action()), API_MS);
     });
 
+  /** メイン側の処理（ロックにより、要求された順に1つずつ行われる） */
+  function callMain<T>(api: "mode" | "autoOn" | "autoOff", action: () => T, canReject = false): Promise<T | boolean> {
+    const result = lastMainCall.then(async () => {
+      await new Promise((resolve) => setTimeout(resolve, mainMs));
+      const type = failure?.api === api && (failure.type === "error" || canReject) ? failure.type : null;
+      if (type !== null) {
+        failure = null;
+      }
+      if (type === "rejected") {
+        return false;
+      }
+      const res = action();
+      if (type === "error") {
+        throw new Error("連携エラー");
+      }
+      return res;
+    });
+    lastMainCall = result.catch(() => {});
+    return result;
+  }
+
   beforeEach(() => {
+    failure = null;
     vi.useFakeTimers();
+    vi.spyOn(AppRendererLogger, "error").mockImplementation(() => {});
     vi.spyOn(I18nUtil, "getMsg").mockImplementation((msg) => msg?.ja ?? "");
     vi.spyOn(AppRendererLogger, "debug").mockImplementation(() => {});
     vi.spyOn(AppRendererLogger, "info").mockImplementation(() => {});
@@ -77,7 +107,10 @@ describe("useTransceiverCtrl 実行中の処理への割り込み", () => {
       txFrequency: "0145.800.000",
     });
     vi.spyOn(ApiAppConfig, "getAppConfig").mockImplementation(() => delayed(() => appConfig));
-    vi.spyOn(AutoTrackingHelper, "isTransceiverTrackingTimeRange").mockImplementation(() => delayed(() => true));
+    vi.spyOn(AutoTrackingHelper, "isTransceiverTrackingTimeRange").mockImplementation(() => {
+      updateCount += 1;
+      return delayed(() => true);
+    });
 
     vi.spyOn(ApiTransceiver, "isReady").mockImplementation(() => delayed(() => new ApiResponse<boolean>(true)));
     vi.spyOn(ApiTransceiver, "setTransceiverFrequency").mockImplementation((freq) => {
@@ -85,23 +118,29 @@ describe("useTransceiverCtrl 実行中の処理への割り込み", () => {
       return delayed(() => undefined);
     });
     vi.spyOn(ApiTransceiver, "setTransceiverMode").mockImplementation(() => delayed(() => undefined));
-    // memo: メイン側は、要求された順に処理する
-    vi.spyOn(ApiTransceiver, "setSatelliteMode").mockImplementation((mode) =>
-      delayed(() => {
-        radio.mode = mode;
-        return true;
-      })
+    vi.spyOn(ApiTransceiver, "setSatelliteMode").mockImplementation(
+      (mode) =>
+        callMain(
+          "mode",
+          () => {
+            radio.mode = mode;
+            return true;
+          },
+          mode !== UNSET
+        ) as Promise<boolean>
     );
-    vi.spyOn(ApiTransceiver, "transceiverInitAutoOn").mockImplementation(() =>
-      delayed(() => {
-        radio.isAuto = true;
-        radio.autoOnMode = radio.mode;
-      })
+    vi.spyOn(ApiTransceiver, "transceiverInitAutoOn").mockImplementation(
+      () =>
+        callMain("autoOn", () => {
+          radio.isAuto = true;
+          radio.autoOnMode = radio.mode;
+        }) as Promise<void>
     );
-    vi.spyOn(ApiTransceiver, "transceiverAutoOff").mockImplementation(() =>
-      delayed(() => {
-        radio.isAuto = false;
-      })
+    vi.spyOn(ApiTransceiver, "transceiverAutoOff").mockImplementation(
+      () =>
+        callMain("autoOff", () => {
+          radio.isAuto = false;
+        }) as Promise<void>
     );
     vi.spyOn(ApiTransceiver, "dopplerShiftWaitingCallback").mockImplementation(() => {});
     vi.spyOn(ApiTransceiver, "onChangeTransceiverFrequency").mockImplementation(() => {});
@@ -140,6 +179,10 @@ describe("useTransceiverCtrl 実行中の処理への割り込み", () => {
   async function mount(sat: typeof SPLIT_SAT | typeof SATELLITE_SAT = SPLIT_SAT) {
     unmount();
     setActivePinia(createPinia());
+    failure = null;
+    lastMainCall = Promise.resolve();
+    updateCount = 0;
+    mainMs = API_MS;
     setting = sat;
     noradId = "1";
     radio = { mode: UNSET, isAuto: false, autoOnMode: null };
@@ -313,6 +356,95 @@ describe("useTransceiverCtrl 実行中の処理への割り込み", () => {
     }
   );
 
+  const FAILURES = [
+    { failName: "モードの設定を拒否", api: "mode", type: "rejected" },
+    { failName: "モードの設定でエラー", api: "mode", type: "error" },
+    { failName: "Auto Onの連携でエラー", api: "autoOn", type: "error" },
+    { failName: "Auto Offの連携でエラー", api: "autoOff", type: "error" },
+  ] as const;
+  const INTERRUPTS = [
+    { interruptName: "モードをSPLITにする", interrupt: () => ctrl.changeSatelliteMode(SPLIT) },
+    { interruptName: "モードをSATELLITEにする", interrupt: () => ctrl.changeSatelliteMode(SATELLITE) },
+    { interruptName: "Autoボタンを押す", interrupt: toggleAuto },
+    { interruptName: "衛星を切り替える", interrupt: changeSat },
+    { interruptName: "無線機設定の画面を開く", interrupt: openSetting },
+  ];
+
+  describe.each(FAILURES)("$failName", ({ api, type }) => {
+    it.each(RUNNINGS.flatMap((running) => INTERRUPTS.map((interrupt) => ({ ...running, ...interrupt }))))(
+      "$nameの途中で$interruptNameと、画面と無線機の状態が一致すること",
+      async ({ prepare, start, interrupt }) => {
+        for (const offset of OFFSETS_MS) {
+          await prepare();
+          failure = { api, type };
+          const running = start();
+          await wait(offset);
+
+          const interrupted = interrupt();
+          await wait(800);
+          await Promise.all([running, interrupted]);
+          await wait(1500);
+
+          const label = `${offset}ms`;
+          expect(radio.mode, label).toBe(ctrl.satelliteMode.value);
+          expect(radio.isAuto, label).toBe(useStoreAutoState().tranceiverAuto);
+          if (radio.isAuto) {
+            // Auto Onの場合は、追尾が続いている
+            updateCount = 0;
+            await wait(1500);
+            expect(updateCount, label).toBeGreaterThan(0);
+          }
+        }
+      }
+    );
+  });
+
+  it("Auto On中の設定更新で、Autoの開始の連携がエラーになった場合は、AutoがOffになること", async () => {
+    await mount();
+    const started = toggleAuto();
+    await wait(1500);
+    await started;
+
+    failure = { api: "autoOn", type: "error" };
+    setting = { ...SPLIT_SAT, toneHz: 88.5 };
+    const changed = Promise.resolve(onChangeSat());
+    await wait(500);
+    await changed;
+
+    await expectAutoStopped("設定更新");
+  });
+
+  it("SPLITを拒否された直後（無線機の応答が遅い場合）にAutoを開始しても、Auto OnのままモードだけがOffにならないこと", async () => {
+    for (const offset of OFFSETS_MS) {
+      await mount();
+      mainMs = 150;
+      failure = { api: "mode", type: "rejected" };
+      const changed = ctrl.changeSatelliteMode(SPLIT);
+      await wait(offset);
+      const started = toggleAuto();
+      await wait(3000);
+      await Promise.all([changed, started]);
+
+      const label = `${offset}ms`;
+      expect(useStoreAutoState().tranceiverAuto, label).toBe(true);
+      expect(radio, label).toEqual({ mode: SPLIT, isAuto: true, autoOnMode: SPLIT });
+      expect(ctrl.satelliteMode.value, label).toBe(SPLIT);
+    }
+  });
+
+  it("モードの設定が終わってから、無線機設定の画面が切断に進むこと", async () => {
+    await mount();
+    let isOpened = false;
+    void ctrl.changeSatelliteMode(SPLIT);
+    void openSetting().then(() => (isOpened = true));
+    await wait(API_MS + 1);
+    expect(isOpened).toBe(false);
+
+    await wait(API_MS * 3);
+    expect(isOpened).toBe(true);
+    expect(radio.mode).toBe(UNSET);
+  });
+
   it("Autoの開始中に衛星の設定を変更した場合は、変更後の設定でAutoを開始し直すこと", async () => {
     for (const offset of OFFSETS_MS) {
       await mount();
@@ -368,12 +500,13 @@ describe("useTransceiverCtrl 実行中の処理への割り込み", () => {
 
   it("Autoの開始の連携に失敗した場合も、次の操作を行えること", async () => {
     await mount();
-    vi.spyOn(ApiTransceiver, "transceiverInitAutoOn").mockRejectedValueOnce(new Error("失敗"));
+    failure = { api: "autoOn", type: "error" };
 
-    const started = ctrl.startAutoMode().catch((e: Error) => e.message);
+    const started = ctrl.startAutoMode();
     await wait(500);
-    expect(await started).toBe("失敗");
+    expect(await started).toBe(false);
     expect(useStoreAutoState().tranceiverAuto).toBe(false);
+    expect(radio.isAuto).toBe(false);
 
     const opened = openSetting();
     await wait(500);

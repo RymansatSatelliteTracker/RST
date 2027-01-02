@@ -353,7 +353,7 @@ describe("TransceiverModeCoordinator.startAutoMode", () => {
       const { initAutoOnSpy } = setupMocks();
       initAutoOnSpy.mockRejectedValue(new Error("連携エラー"));
 
-      await expect(coordinator.startAutoMode()).rejects.toThrow("連携エラー");
+      expect(await coordinator.startAutoMode()).toBe(false);
 
       expect(coordinator.isRecvProcSkip).toBe(false);
     });

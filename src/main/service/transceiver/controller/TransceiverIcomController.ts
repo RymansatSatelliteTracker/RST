@@ -1898,10 +1898,15 @@ export default class TransceiverIcomController extends TransceiverSerialControll
       (await this.sendAndWaitOk(this.cmdMaker.makeSetSatelliteMode(false))) && (await this.setupSplitBand());
     if (!isReady) {
       AppMainLogger.warn(`無線機をSPLITに設定できませんでした。`);
-      await this.sendSplitOff();
+      // 途中で失敗しており、無線機がSATELLITE、SPLITのどちらの状態か分からないため、両方をOffにする（できない場合は、定期処理で再試行する）
+      this.state.isSplitOffPending = true;
+      const isOff = await this.sendSplitOff();
       this.state.satelliteMode = Constant.Transceiver.SatelliteMode.UNSET;
-      await this.getFreqFromIcom();
-      await this.getModeFromIcom();
+      // memo: Offにできていない場合は、Offにした後の定期処理で読み取る
+      if (isOff) {
+        await this.getFreqFromIcom();
+        await this.getModeFromIcom();
+      }
       return false;
     }
     AppMainLogger.debug(`SPLITモード（RST→無線機） On`);
@@ -2029,13 +2034,14 @@ export default class TransceiverIcomController extends TransceiverSerialControll
 
   /**
    * （メインループ向け）保留している無線機のSPLITのOffを再試行する
-   * @returns 保留がない、Offにできた、または再試行の対象でない場合はtrue
+   * @returns 保留がない、またはOffにできた場合はtrue（falseの場合は、無線機のSPLITが解除されていないため、読み書きを行わないこと）
    */
   private async retrySplitOff(): Promise<boolean> {
-    // memo: 接続後に一度も受信していない場合（無線機の電源Offなど）は、再試行の送信で起動時の受信タイムアウトと判定され、
-    //       シリアルが切断されるため、受信するまで再試行しない
-    if (!this.state.isSplitOffPending || !this.isReceived) {
+    if (!this.state.isSplitOffPending) {
       return true;
+    }
+    if (!this.isReceived && !(await this.checkFirstRecv())) {
+      return false;
     }
     if (!(await this.sendSplitOff())) {
       return false;
@@ -2043,6 +2049,20 @@ export default class TransceiverIcomController extends TransceiverSerialControll
     // 保留中はTx側（VFO B）の値を読み取っている可能性があるため、読み取り直す
     this.state.isRecvRxFreqUpdate = true;
     return true;
+  }
+
+  /**
+   * 接続後に一度も受信していない場合（無線機の電源Offなど）に、無線機が応答するかを、無線機の状態を変えないコマンドで確認する
+   * memo: 起動時の受信タイムアウトの時間を過ぎてから送信すると、タイムアウトと判定されてシリアルが切断されるため、
+   *       以降は、画面からの設定要求がある場合のみ確認する（タイムアウトとして通知される）
+   * @returns 無線機から受信した場合はtrue
+   */
+  private async checkFirstRecv(): Promise<boolean> {
+    const isBeforeTimeout = new Date().getTime() / 1000 < this.startSec + RECV_TIEOUT_SEC_FOR_BOOT;
+    if (isBeforeTimeout || this.state.isReqRxFreqUpdate || this.state.isReqRxModeUpdate) {
+      await this.fetchIsTransmitting();
+    }
+    return this.isReceived;
   }
 
   /**

@@ -347,10 +347,14 @@ const useTransceiverCtrl = (currentDate: Ref<Date>) => {
    * Autoモードを停止する（実行部）
    */
   async function execStopAutoMode(): Promise<void> {
-    if (isBeaconMode.value) {
-      await beaconCoordinator.stop({ restartTracking: false });
+    try {
+      if (isBeaconMode.value) {
+        await beaconCoordinator.stop({ restartTracking: false });
+      }
+    } finally {
+      // Beaconの停止でエラーが起きた場合も、Autoは必ず停止する
+      await coordinator.stopAutoMode();
     }
-    await coordinator.stopAutoMode();
   }
 
   /**
@@ -393,7 +397,7 @@ const useTransceiverCtrl = (currentDate: Ref<Date>) => {
       if (autoStore.tranceiverAuto) {
         // Auto On中は、衛星設定の周波数を変えられないため、SPLITを飛ばしてOffにする
         emitter.emit(Constant.GlobalEvent.NOTICE_INFO, I18nUtil.getMsg(I18nMsgs.TRANSCEIVER_SPLIT_BAND_MISMATCH));
-        satelliteMode.value = Constant.Transceiver.SatelliteMode.UNSET;
+        await applySatelliteMode(Constant.Transceiver.SatelliteMode.UNSET);
         return;
       }
 
@@ -403,7 +407,7 @@ const useTransceiverCtrl = (currentDate: Ref<Date>) => {
       alignTxWithRx();
       isTxAlignPending = true;
     }
-    satelliteMode.value = newMode;
+    await applySatelliteMode(newMode as SatelliteModeType);
   }
 
   /**
@@ -440,19 +444,15 @@ const useTransceiverCtrl = (currentDate: Ref<Date>) => {
   }
 
   /**
-   * 画面で選択したサテライトモードを無線機に設定する
+   * 画面で選択したサテライトモードを、画面と無線機に設定する
+   * 先の切り替えの結果が後から反映されないよう、モードの切り替えの処理（transitionQueue）の中で呼び、完了を待つこと
    * SPLIT、SATELLITEを設定できなかった場合（非対応機種、送信中など）は、画面のモードをOffに戻して通知する
    */
-  async function sendSatelliteMode(newMode: SatelliteModeType): Promise<void> {
-    const isOff = newMode === Constant.Transceiver.SatelliteMode.UNSET;
+  async function applySatelliteMode(newMode: SatelliteModeType): Promise<void> {
+    satelliteMode.value = newMode;
 
-    // Auto開始処理中のSPLIT、SATELLITEは、TransceiverModeCoordinatorが設定と失敗時の処理を行う（失敗の通知が重複しないようにする）
-    if (!isOff && coordinator.isRecvProcSkip) {
-      return;
-    }
-
-    const result = await ApiTransceiver.setSatelliteMode(newMode);
-    if (result || isOff) {
+    const result = await coordinator.sendSatelliteMode(newMode);
+    if (result || newMode === Constant.Transceiver.SatelliteMode.UNSET) {
       return;
     }
     // 無線機に設定できていないため、Rxは通知されない
@@ -460,16 +460,11 @@ const useTransceiverCtrl = (currentDate: Ref<Date>) => {
 
     // 無線機が未接続の場合は、画面の選択のみ変更できるようにする
     const isReady = await ApiTransceiver.isReady();
-    if (!isReady.status || satelliteMode.value !== newMode) {
+    if (!isReady.status) {
       return;
     }
 
-    satelliteMode.value = Constant.Transceiver.SatelliteMode.UNSET;
-    const isSplit = newMode === Constant.Transceiver.SatelliteMode.SPLIT;
-    emitter.emit(
-      Constant.GlobalEvent.NOTICE_ERR,
-      I18nUtil.getMsg(isSplit ? I18nMsgs.TRANSCEIVER_SPLIT_FAILED : I18nMsgs.TRANSCEIVER_SATELLITE_FAILED)
-    );
+    await coordinator.resetFailedSatelliteMode(newMode);
   }
 
   /**
@@ -537,13 +532,6 @@ const useTransceiverCtrl = (currentDate: Ref<Date>) => {
     },
     { immediate: true }
   );
-
-  /**
-   * サテライトモード設定が変更された場合に、無線機へ設定する
-   */
-  watch(satelliteMode, async (newMode) => {
-    await sendSatelliteMode(newMode as SatelliteModeType);
-  });
 
   // ──────────────────────────────────────────────
   // Tx I/O送信 watch
