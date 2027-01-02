@@ -404,10 +404,12 @@ export default class TransceiverIcomController extends TransceiverSerialControll
       // 無線機がSATELLITEのままの場合（前回の終了時の状態が残っている場合など）は、SATELLITEもOffにする
       // memo: SATELLITE中は、SPLITのOffを受け付けない、または通常のVFOのSPLITに反映されない可能性があるため、SPLITもOffにし直す
       if (res !== "TIMEOUT") {
-        if (await this.fetchIsRadioSatelliteMode()) {
+        const isRadioSatellite = await this.fetchIsRadioSatelliteMode();
+        // memo: 取得できない場合は、SATELLITEのままの可能性があるため保留し、定期処理で取得し直す
+        if (isRadioSatellite !== false) {
           this.state.isSplitOffPending = true;
         }
-        if (this.state.isSplitOffPending) {
+        if (this.state.isSplitOffPending && isRadioSatellite !== null) {
           await this.sendSplitOff();
         }
       }
@@ -848,15 +850,16 @@ export default class TransceiverIcomController extends TransceiverSerialControll
 
     // SPLITモードから切り替える場合（前回のSPLITのOffを保留している場合を含む）は、先に無線機のSPLITをOffにする
     if (this.state.isSplitMode || this.state.isSplitOffPending) {
-      const isSplitOff = await this.sendSplitOff();
-
-      // Offにできない場合（送信中など）は、SPLITのままSATELLITEにしない
-      // memo: 保留したSPLITのOffは、サテライトモードOffの状態の定期処理で再試行する
-      if (!isSplitOff && satelliteMode === Constant.Transceiver.SatelliteMode.SATELLITE) {
-        AppMainLogger.warn(`無線機のSPLITをOffにできないため、SATELLITEモードにしません。`);
+      // Offにできない場合（送信中など）は、サテライトモードOffの状態にして終了する（SPLITのままSATELLITEにしない）
+      // memo: 保留したSPLITのOffと、その後の周波数、モードの取得は、サテライトモードOffの状態の定期処理で行う
+      if (!(await this.sendSplitOff())) {
         this.state.satelliteMode = Constant.Transceiver.SatelliteMode.UNSET;
         this.state.endRxReadPending();
-        return false;
+        if (satelliteMode === Constant.Transceiver.SatelliteMode.SATELLITE) {
+          AppMainLogger.warn(`無線機のSPLITをOffにできないため、SATELLITEモードにしません。`);
+          return false;
+        }
+        return true;
       }
     }
 
@@ -1765,7 +1768,7 @@ export default class TransceiverIcomController extends TransceiverSerialControll
     this.state.isSplitOffPending = false;
     // SPLITに戻る場合は、保留しているトーンのOffを、定期処理で行う
     this.state.pendingTone = this.state.isToneOffPending ? { toneHz: null } : null;
-    this.state.isToneOffPending = false;
+    this.state.endToneOffPending();
     // 必ずメインバンドへの切り替えを送信する
     this.state.isMain = false;
 
@@ -1829,9 +1832,10 @@ export default class TransceiverIcomController extends TransceiverSerialControll
    * VFO Aを選択し、無線機のSPLITをOffにする
    * 送信中、または送信状態を取得できない場合は、送信周波数が変わるおそれがあるため行わない。
    * できなかった場合は、定期処理で再試行する。再試行では、無線機がSATELLITEの場合は、先にSATELLITEをOffにする。
+   * @param isStopping 接続の停止時か（再試行の機会がないため、SATELLITEかの取得、トーンのOffに失敗しても、SPLITのOffを行う）
    * @returns SPLITをOffにできた場合はtrue
    */
-  private async sendSplitOff(): Promise<boolean> {
+  private async sendSplitOff(isStopping = false): Promise<boolean> {
     // 送信中などで行えなかったトーンのOffは、SPLITをOffにするときに行う
     if (this.state.pendingTone?.toneHz === null) {
       this.state.isToneOffPending = true;
@@ -1856,24 +1860,37 @@ export default class TransceiverIcomController extends TransceiverSerialControll
     }
 
     // 無線機がSATELLITEの場合は、SPLITを設定できないため、先にSATELLITEをOffにする
-    if (this.state.isSplitOffPending && (await this.fetchIsRadioSatelliteMode())) {
-      if (!(await this.sendAndWaitOk(this.cmdMaker.makeSetSatelliteMode(false)))) {
-        AppMainLogger.warn(`無線機のSATELLITEをOffにできないため、SPLITのOffを保留します。`);
+    if (this.state.isSplitOffPending) {
+      const isRadioSatellite = await this.fetchIsRadioSatelliteMode();
+      if (isRadioSatellite === null && !isStopping) {
+        AppMainLogger.warn(`無線機がSATELLITEかを取得できないため、SPLITのOffを保留します。`);
         return false;
       }
-      AppMainLogger.debug(`サテライトモード（RST→無線機） false`);
+      if (isRadioSatellite) {
+        if (!(await this.sendAndWaitOk(this.cmdMaker.makeSetSatelliteMode(false)))) {
+          AppMainLogger.warn(`無線機のSATELLITEをOffにできないため、SPLITのOffを保留します。`);
+          return false;
+        }
+        AppMainLogger.debug(`サテライトモード（RST→無線機） false`);
+      }
     }
 
     // 保留しているトーンのOffを行う（トーンは、SPLITで使用したVFO Bに設定されている）
     if (this.state.isToneOffPending) {
-      await this.doOnVfoB(async () => {
-        await this.sendAndWaitOk(this.cmdMaker.makeSetToneCmd(false));
-        this.state.isToneOffPending = false;
+      const isTried = await this.doOnVfoB(async () => {
+        if (await this.sendAndWaitOk(this.cmdMaker.makeSetToneCmd(false))) {
+          this.state.endToneOffPending();
+        }
       });
       if (this.state.isToneOffPending) {
-        // 送信が始まった場合など。次の周期に再試行する
-        this.state.isSplitOffPending = true;
-        return false;
+        // 送信が始まった場合は、失敗の回数に含めず、次の周期に再試行する
+        if (!isTried || (!isStopping && !this.state.failToneOff())) {
+          AppMainLogger.warn(`トーンをOffにできないため、SPLITのOffを保留します。`);
+          this.state.isSplitOffPending = true;
+          return false;
+        }
+        AppMainLogger.warn(`トーンをOffにできませんでした。SPLITのOffを優先します。`);
+        this.state.endToneOffPending();
       }
     }
 
@@ -1919,7 +1936,7 @@ export default class TransceiverIcomController extends TransceiverSerialControll
       // ロック取得（実行中の処理の完了を待つ）
       await this.lock.acquire(-1);
       // memo: 送信中などでOffにできなかった場合は、次の接続時の初期化でOffにする
-      await this.sendSplitOff();
+      await this.sendSplitOff(true);
       this.state.satelliteMode = Constant.Transceiver.SatelliteMode.UNSET;
     } finally {
       this.lock.release();
@@ -2099,11 +2116,12 @@ export default class TransceiverIcomController extends TransceiverSerialControll
    * VFO Bを選択して処理を行い、VFO Aに戻す
    * 送信中は、VFOの切り替えで送信周波数が変わってしまうため行わない。
    * VFO Aに戻せなかった場合は、次の周期に、他の処理より先に再試行する。
+   * @returns 送信中などのため、VFO Bへの切り替えを行わなかった場合はfalse
    */
-  private async doOnVfoB(action: () => Promise<void>): Promise<void> {
+  private async doOnVfoB(action: () => Promise<void>): Promise<boolean> {
     if ((await this.fetchIsTransmitting()) !== false) {
       AppMainLogger.debug(`送信中、または送信状態を取得できないため、VFO Bの設定を見送ります。`);
-      return;
+      return false;
     }
 
     // memo: 応答がない場合も切り替わっている可能性があるため、結果によらずVFO Aに戻す
@@ -2118,6 +2136,7 @@ export default class TransceiverIcomController extends TransceiverSerialControll
     if (!this.state.isVfoASelected) {
       AppMainLogger.warn(`VFO Aに戻せなかったため、次の周期で再試行します。`);
     }
+    return true;
   }
 
   /**
@@ -2196,11 +2215,15 @@ export default class TransceiverIcomController extends TransceiverSerialControll
 
   /**
    * 無線機がSATELLITEかを取得する（無線機側で変更された場合など、RSTの状態と異なることがあるため）
-   * @returns 取得できなかった場合はfalse
+   * @returns 取得できなかった場合（応答なし、NGなど）はnull
    */
-  private async fetchIsRadioSatelliteMode(): Promise<boolean> {
-    const res = await this.sendAndSyncRecv(this.cmdMaker.makeGetSatelliteMode(), "GET_SATELLITE_MODE");
-    return res.substring(8, 12) === "165a" && TransceiverIcomRecvParser.parseSatelliteMode(res);
+  private async fetchIsRadioSatelliteMode(): Promise<boolean | null> {
+    const res = await this.sendAndSyncRecvWithRetry(
+      this.cmdMaker.makeGetSatelliteMode(),
+      "GET_SATELLITE_MODE",
+      MAX_CMD_SEND_RETRY_COUNT
+    );
+    return res.substring(8, 12) === "165a" ? TransceiverIcomRecvParser.parseSatelliteMode(res) : null;
   }
 
   /**

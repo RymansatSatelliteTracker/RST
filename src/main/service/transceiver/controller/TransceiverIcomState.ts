@@ -4,6 +4,9 @@ import type { SatelliteModeType } from "@/common/types/satelliteSettingTypes.js"
 // Rx周波数の読み取りに失敗した場合に再試行する上限回数（超えた場合は保留を解除し、RSTからの要求を再開する）
 const MAX_RX_READ_RETRY_COUNT = 3;
 
+// SPLITをOffにするときの、トーンのOffを試行する上限回数（達した場合はトーンのOffを諦め、SPLITのOffを優先する）
+const MAX_TONE_OFF_TRY_COUNT = 3;
+
 /**
  * 無線機への設定要求の種類
  */
@@ -53,6 +56,8 @@ export default class TransceiverIcomState {
   public isSplitOffPending = false;
   // AutoOffなどで、SPLITで使用したVFO BのトーンをOffにする必要があるが、できていないか（SPLITをOffにするときに、あわせてOffにする）
   public isToneOffPending = false;
+  // 保留しているトーンのOffに失敗した回数
+  private toneOffFailCount = 0;
   // （SPLIT）無線機にまだ設定していないトーン（toneHz=nullはトーンOff）。ない場合はnull
   public pendingTone: { toneHz: number | null } | null = null;
   // （SPLIT）無線機へ最後に送信したTx周波数（0の場合は、送信間引きによらず必ず送信する）
@@ -333,6 +338,28 @@ export default class TransceiverIcomState {
     }
     this.isRxReadPending = false;
     this.rxReadFailCount = 0;
+  }
+
+  /**
+   * （SPLIT）保留しているトーンのOffを終了する
+   */
+  public endToneOffPending() {
+    this.isToneOffPending = false;
+    this.toneOffFailCount = 0;
+  }
+
+  /**
+   * （SPLIT）保留しているトーンのOffに失敗した場合の処理
+   * 上限に達するまでは保留を維持し、次の周期で再試行する。上限に達した場合は、SPLITをOffにできなくなるのを防ぐため保留を解除する。
+   * @returns 上限に達して保留を解除した場合はtrue
+   */
+  public failToneOff(): boolean {
+    this.toneOffFailCount += 1;
+    if (this.toneOffFailCount < MAX_TONE_OFF_TRY_COUNT) {
+      return false;
+    }
+    this.endToneOffPending();
+    return true;
   }
 
   /**

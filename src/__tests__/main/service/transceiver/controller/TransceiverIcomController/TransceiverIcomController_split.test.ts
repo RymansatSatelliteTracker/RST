@@ -311,6 +311,62 @@ describe("TransceiverIcomController SPLIT：モードの切り替え", () => {
     expect(ctx.sim.isSatelliteMode).toBe(false);
   });
 
+  it.each([
+    ["1回だけ応答しない場合は、接続時に", 1, () => []],
+    ["応答しない場合は、取得できた後の定期処理で", Infinity, () => []],
+    ["NGを返す場合は、取得できた後の定期処理で", Infinity, () => [ctx.sim.ng()]],
+  ])(
+    "SATELLITEのまま接続し、SATELLITEかの取得に無線機が%s、SATELLITEをOffにすること",
+    async (_name, failCount, reply) => {
+      ctx = createIcomContext({ transceiverId: Constant.Transceiver.TransceiverId.ICOM_IC9700 });
+      ctx.sim.isSatelliteMode = true;
+      let count = 0;
+      ctx.sim.override = (body) => {
+        if (body[0] === 0x16 && body[1] === 0x5a && body.length === 2 && count < failCount) {
+          count += 1;
+          return reply();
+        }
+        // SATELLITE中でも、SPLIT OffにOKを返す無線機を想定する
+        return body[0] === 0x0f ? [ctx.sim.ok()] : undefined;
+      };
+
+      const promise = ctx.controller.start();
+      await vi.advanceTimersByTimeAsync(900);
+      await promise;
+
+      if (failCount === Infinity) {
+        clear();
+        await runOneCycle(ctx);
+        await vi.advanceTimersByTimeAsync(500);
+        // 取得できない間は、VFOとSPLITを操作しない
+        expect(ctx.sentBodies()).toContain("165a");
+        expect(ctx.sentBodies()).not.toContain(VFO_A);
+        expect(ctx.sentBodies()).not.toContain(SPLIT_OFF);
+        expect(ctx.sim.isSatelliteMode).toBe(true);
+
+        ctx.sim.override = null;
+        await runOneCycle(ctx);
+        await runOneCycle(ctx);
+      }
+      expect(ctx.sim.isSatelliteMode).toBe(false);
+    }
+  );
+
+  it("送信中にSPLITからOffにすると、送信状態の確認以外は何も送信せず、受信に戻った後にSPLITをOffにして、周波数・運用モードを読み取ること", async () => {
+    await startSplit();
+    ctx.sim.isTransmitting = true;
+
+    expect(await ctx.controller.setSatelliteMode(UNSET)).toBe(true);
+    await runOneCycle(ctx);
+    expect(ctx.sentBodies().length).toBeGreaterThan(0);
+    expect(ctx.sentBodies().every((body) => body === TX_STATUS)).toBe(true);
+
+    ctx.sim.isTransmitting = false;
+    await runOneCycle(ctx);
+    expect(ctx.sim.isSplit).toBe(false);
+    expect(ctx.sentBodies().slice(ctx.sentBodies().indexOf(SPLIT_OFF))).toEqual(expect.arrayContaining(["03", "04"]));
+  });
+
   it("無線機の電源がOffのまま接続した場合は、切断せず、無線機から受信した後にSPLITをOffにすること", async () => {
     ctx = createIcomContext({ transceiverId: Constant.Transceiver.TransceiverId.ICOM_IC9700 });
     ctx.sim.isSplit = true;
@@ -814,6 +870,50 @@ describe("TransceiverIcomController SPLIT：Auto On / Auto Off", () => {
       expect(ctx.sim.isSplit).toBe(false);
     }
   );
+
+  it.each([
+    ["1回だけ失敗した場合は、次の周期でトーンをOffにしてから", 1, "0"],
+    ["失敗し続ける場合は、3回でトーンのOffを諦めて", Infinity, "000670"],
+  ])("保留しているトーンのOffに%s、SPLITをOffにすること", async (_name, failCount, expectedTone) => {
+    await startSplit();
+    await ctx.controller.initAutoOn(435200000, 435100000, "FM", "FM", 67);
+    ctx.sim.isTransmitting = true;
+    await ctx.controller.autoOff();
+    await ctx.controller.setSatelliteMode(UNSET);
+    ctx.sim.isTransmitting = false;
+    let count = 0;
+    ctx.sim.override = (body) => {
+      if (body[0] === 0x16 && body[1] === 0x42 && count < failCount) {
+        count += 1;
+        return [ctx.sim.ng()];
+      }
+      return undefined;
+    };
+
+    const tryCount = Math.min(failCount + 1, 3);
+    for (let i = 1; i <= tryCount; i++) {
+      expect(ctx.sim.isSplit).toBe(true);
+      await runOneCycle(ctx);
+      expect(ctx.sim.isVfoA).toBe(true);
+    }
+
+    expect(ctx.sim.isSplit).toBe(false);
+    expect(ctx.sim.toneB).toBe(expectedTone);
+  });
+
+  it("保留しているトーンのOffに失敗しても、停止する場合は、SPLITをOffにしてから切断すること", async () => {
+    await startSplit();
+    await ctx.controller.initAutoOn(435200000, 435100000, "FM", "FM", 67);
+    ctx.sim.isTransmitting = true;
+    await ctx.controller.autoOff();
+    ctx.sim.isTransmitting = false;
+    ctx.sim.override = (body) => (body[0] === 0x16 && body[1] === 0x42 ? [ctx.sim.ng()] : undefined);
+
+    await ctx.controller.stop();
+
+    expect(ctx.sentBodies()).toContain("164200");
+    expect(ctx.sim.isSplit).toBe(false);
+  });
 
   it("IC-9100：間引いたTx周波数は、Txの運用モードを変更したときに送信すること", async () => {
     await startSplit("IC-9100");
